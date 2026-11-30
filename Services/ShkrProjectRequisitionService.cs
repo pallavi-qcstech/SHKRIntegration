@@ -154,7 +154,7 @@ public sealed class ShkrProjectRequisitionService(
                 PckgNo = line.SubpckgNo ?? string.Empty,
                 LineNo = line.SrvLineNo ?? string.Empty,
                 ShortText = line.SrvShortText ?? string.Empty,
-                Quantity = FormatQuantity(line.SrvQuantity),
+                Quantity = FormatServiceQuantity(line.SrvQuantity),
                 BaseUom = line.SrvUom ?? string.Empty,
                 GrPrice = FormatDecimal(line.SrvGrPrice, "0.00"),
                 MatlGroup = line.SrvMatlGroup ?? string.Empty,
@@ -167,7 +167,7 @@ public sealed class ShkrProjectRequisitionService(
                 SernoLine = line.SrvaccSernoLine ?? string.Empty,
                 SerialNo = line.SerialNo ?? string.Empty,
                 Percentage = FormatDecimal(line.SrvaccPercentage, "0.###"),
-                Quantity = FormatQuantity(line.SrvaccQuantity),
+                Quantity = FormatServiceQuantity(line.SrvaccQuantity),
             });
         }
 
@@ -181,6 +181,9 @@ public sealed class ShkrProjectRequisitionService(
 
     private static string FormatQuantity(decimal? value) =>
         value is null ? string.Empty : decimal.Truncate(value.Value).ToString("0", CultureInfo.InvariantCulture);
+
+    private static string FormatServiceQuantity(decimal? value) =>
+        value is null ? string.Empty : Math.Round(value.Value, 2, MidpointRounding.AwayFromZero).ToString("0.00", CultureInfo.InvariantCulture);
 
     private async Task<ProjectRequisitionCreateResult> SendToSapAsync(
         CreateProjectRequisitionRequest request, CancellationToken cancellationToken)

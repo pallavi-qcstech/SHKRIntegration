@@ -60,11 +60,13 @@ Change Log
                        decimals cut off. C_AMT_BAPI stays the line total (EstimatedTotal).
                        The quantity check (blank or less than 1) now reads the service line quantity.
                        MAT_GRP (PRHEADERSet) and MATL_GROUP (ZSRVSet) always S000001 (was PreBid SpecField3).
-                       The material group part of the mandatory field check is kept, but no longer fires.
+30/11/26 - Pallavi M - ZSRVSet and SRVACCSet quantity = line quantity rounded to 2 decimal places (was decimals
+                       cut off). A line whose service quantity is blank or 0 after rounding stops the PR
+                       before SAP is called (was: below 1). Item QUANTITY stays 1.
 
 */
 
-CREATE PROC [dbo].[SHK_INT_PROJECTREQUISITION_OB_PRC]
+ALTER PROC [dbo].[SHK_INT_PROJECTREQUISITION_OB_PRC]
     @TRAN_ID BIGINT   -- dbo.Estimate_PreBids.Id
 AS
 BEGIN
@@ -415,13 +417,13 @@ BEGIN
             CAST(ROW_NUMBER() OVER (ORDER BY d.LineNumber) * 2 AS VARCHAR(10)),       -- subpckg_no
             CAST(ROW_NUMBER() OVER (ORDER BY d.LineNumber) * 2 AS VARCHAR(10)),       -- srv_line_no
             LEFT(ISNULL(d.Description, ''), 40),                                      -- srv_short_text: same as the item text
-            ROUND(d.Quantity, 0, 1),                                                  -- srv_quantity: line quantity, decimals cut off (26/11/26)
+            ROUND(d.Quantity, 2),                                                     ---30/11/26 srv_quantity: line quantity rounded to 2 decimals (was decimals cut off, 26/11/26)
             LTRIM(RTRIM(LEFT(uom.UOM, CHARINDEX(' - ', uom.UOM + ' - ') - 1))),       -- srv_uom: same as the item UNIT
             d.EstimatedUnitCost,                                                      -- srv_gr_price: price per unit
             'S000001',                                                                -- srv_matl_group: always S000001, same as MAT_GRP (30/11/26, was PreBid SpecField3)
             '01',                                                                     -- srvacc_serno_line: set per GL account below (26/11/26)
             100,                                                                      -- srvacc_percentage
-            ROUND(d.Quantity, 0, 1),                                                  -- srvacc_quantity: line quantity, decimals cut off (26/11/26)
+            ROUND(d.Quantity, 2),                                                     ---30/11/26 srvacc_quantity: line quantity rounded to 2 decimals (was decimals cut off, 26/11/26)
             'N', 'I', GETDATE(), GETDATE()
         FROM dbo.Estimate_PreBids pb
         JOIN dbo.Projects proj ON proj.Id = pb.ProjectId
@@ -794,14 +796,14 @@ BEGIN
             SELECT ', ' + ISNULL(l.prebid_line_no, '?')
             FROM dbo.xx_projectrequisition_line_stg_tbl_ob l
             WHERE l.hdr_record_id = @hdr_record_id
-              AND ISNULL(l.srv_quantity, 0) < 1
+              AND ISNULL(l.srv_quantity, 0) <= 0   ---30/11/26 was < 1: decimals are sent, so any quantity above 0 is allowed
             ORDER BY l.prebid_line_no
             FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
 
         IF @no_qty_lines IS NOT NULL
         BEGIN
-            SET @ERROR_DESC = 'Quantity is blank or less than 1 on line(s): ' + @no_qty_lines
-                + '. Each PR line needs a quantity of at least 1 (decimals are cut off before sending to SAP).';
+            SET @ERROR_DESC = 'Quantity is blank or 0 on line(s): ' + @no_qty_lines
+                + '. Each PR line needs a quantity above 0 (rounded to 2 decimal places before sending to SAP).';
 
             UPDATE dbo.xx_projectrequisition_hdr_stg_tbl_ob
             SET process_status = 'E', error_msg = LEFT(@ERROR_DESC, 2000), last_update_date = GETDATE()
