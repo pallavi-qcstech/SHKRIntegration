@@ -55,7 +55,13 @@ Change Log
                        SerialNo (ACCOUNTSet and SRVACCSet) and SRVACCSet SernoLine = one number per GL account
                        in the PR: 01 for the GL account of the first line, +1 for each next GL account.
                        A blank GL account (Programs.SpecField6) stops the PR before SAP is called.
-                     
+30/11/26 - Pallavi M - Item QUANTITY (PRHEADERSet) always 1, following the SAP team payload "Service PR with WBS".
+                       The service line (ZSRVSet) and SRVACCSet quantity stay the line quantity with the
+                       decimals cut off. C_AMT_BAPI stays the line total (EstimatedTotal).
+                       The quantity check (blank or less than 1) now reads the service line quantity.
+                       MAT_GRP (PRHEADERSet) and MATL_GROUP (ZSRVSet) always S000001 (was PreBid SpecField3).
+                       The material group part of the mandatory field check is kept, but no longer fires.
+
 */
 
 CREATE PROC [dbo].[SHK_INT_PROJECTREQUISITION_OB_PRC]
@@ -379,10 +385,10 @@ BEGIN
             NULLIF(@pr_doc_type, ''),   -- doc_type (DOC_TYPE): same value as the header
             LEFT(ISNULL(d.Description, ''), 40),   -- short_text: line description, SAP SHORT_TEXT max 40 (19/11/26)
             '',
-            pb.SpecField3,
+            'S000001',   ---30/11/26 mat_grp (MAT_GRP) always S000001 (SAP team payload); was PreBid SpecField3
             pgm.SpecField1,
             pgm.SpecField7,
-            ROUND(d.Quantity, 0, 1),   ---26/11/26 item QUANTITY = line quantity, decimals cut off (was 1)
+            1,   ---30/11/26 item QUANTITY always 1 (SAP team payload); was line quantity (26/11/26)
             LTRIM(RTRIM(LEFT(uom.UOM, CHARINDEX(' - ', uom.UOM + ' - ') - 1))),
             CONVERT(VARCHAR(10), pb.BidsDueDate, 104),
             CONVERT(VARCHAR(10), DATEADD(SECOND, CAST(pb.SpecField1 AS BIGINT) / 1000, '1970-01-01'), 104),
@@ -412,7 +418,7 @@ BEGIN
             ROUND(d.Quantity, 0, 1),                                                  -- srv_quantity: line quantity, decimals cut off (26/11/26)
             LTRIM(RTRIM(LEFT(uom.UOM, CHARINDEX(' - ', uom.UOM + ' - ') - 1))),       -- srv_uom: same as the item UNIT
             d.EstimatedUnitCost,                                                      -- srv_gr_price: price per unit
-            pb.SpecField3,                                                            -- srv_matl_group: same as MAT_GRP
+            'S000001',                                                                -- srv_matl_group: always S000001, same as MAT_GRP (30/11/26, was PreBid SpecField3)
             '01',                                                                     -- srvacc_serno_line: set per GL account below (26/11/26)
             100,                                                                      -- srvacc_percentage
             ROUND(d.Quantity, 0, 1),                                                  -- srvacc_quantity: line quantity, decimals cut off (26/11/26)
@@ -782,12 +788,13 @@ BEGIN
         END
 
         ----------Line quantity Validation---------  26/11/26
+        ---30/11/26 checks the service line quantity (srv_quantity = line quantity); the item quantity is always 1
 
         SET @no_qty_lines = STUFF((
             SELECT ', ' + ISNULL(l.prebid_line_no, '?')
             FROM dbo.xx_projectrequisition_line_stg_tbl_ob l
             WHERE l.hdr_record_id = @hdr_record_id
-              AND ISNULL(l.quantity, 0) < 1
+              AND ISNULL(l.srv_quantity, 0) < 1
             ORDER BY l.prebid_line_no
             FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
 

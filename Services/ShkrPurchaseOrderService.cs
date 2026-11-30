@@ -137,7 +137,7 @@ public sealed class ShkrPurchaseOrderService(
                 ShortText = line.SrvShortText ?? string.Empty,
                 Quantity = FormatQuantity(line.SrvQuantity),
                 BaseUom = line.SrvUom ?? string.Empty,
-                GrPrice = FormatDecimal(line.SrvGrPrice, "0.##"),
+                GrPrice = FormatDecimal(line.SrvGrPrice, "0.00"),
                 MatlGroup = line.SrvMatlGroup ?? string.Empty,
             });
         }

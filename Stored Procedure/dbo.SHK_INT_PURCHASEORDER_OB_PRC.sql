@@ -88,7 +88,14 @@ Change Log
 26/11/26  Quantity = line quantity (CostManagement_CommitmentDetails.Quantity) with the decimals cut off,
           the same on the PO item and the POSRVSet service line (was item quantity 1), same rule as the PR.
           A line with quantity blank or less than 1 stops the PO before SAP is called.
-          
+
+30/11/26  Item Quantity (POITEMSet) always 1, following the SAP team PO payload (same as the PR item).
+          The POSRVSet service line Quantity stays the line quantity with the decimals cut off, so a
+          line with quantity blank or less than 1 is still stopped before SAP is called.
+          MatlGroup always S000001 on the item (POITEMSet) and the service line (POSRVSet), same as the
+          PR (was Estimate_PreBids.SpecField3). The "material group missing" check is kept, but no
+          longer fires.
+
 
 */
 
@@ -411,9 +418,9 @@ BEGIN
                 @hdr_record_id,
                 RIGHT('00000' + CAST(ROW_NUMBER() OVER (ORDER BY d.LineNumber) * 10 AS VARCHAR(5)), 5),  -- same as PR
                 LEFT(ISNULL(d.Description, ''), 40),
-                NULLIF(LTRIM(RTRIM(pb.SpecField3)), ''),  -- mat_grp: same as PR (Estimate_PreBids.SpecField3)
+                'S000001',                             ---30/11/26 mat_grp (POITEMSet MatlGroup) always S000001 (SAP team payload); was PreBid SpecField3
                 pgm.SpecField1,                        -- plant: same as PR
-                ROUND(d.Quantity, 0, 1),               ---26/11/26 item quantity = line quantity, decimals cut off (was 1)
+                1,                                     ---30/11/26 item quantity (POITEMSet) always 1 (SAP team payload); was line quantity (26/11/26)
                 LTRIM(RTRIM(LEFT(uom.UOM, CHARINDEX(' - ', uom.UOM + ' - ') - 1))),
                 d.ExtCost,                             -- net_price: line total - 24/11/26 staged for reference only, NOT sent
                 '1',                                   -- price_unit - 24/11/26 NOT sent (service item)
@@ -441,7 +448,7 @@ BEGIN
                 ROUND(d.Quantity, 0, 1),                                                  -- srv_quantity: line quantity, decimals cut off (26/11/26)
                 LTRIM(RTRIM(LEFT(uom.UOM, CHARINDEX(' - ', uom.UOM + ' - ') - 1))),       -- srv_uom: same as po_unit
                 d.UnitCost,                                                               -- srv_gr_price: price per unit (rounded to 2 decimals)
-                NULLIF(LTRIM(RTRIM(pb.SpecField3)), ''),                                  -- srv_matl_group: same as mat_grp
+                'S000001',                                                                -- srv_matl_group: always S000001, same as mat_grp and the PR (30/11/26, was PreBid SpecField3)
                 -- Costcenter not sent: not needed with Acctasscat P (26/11/26)
                 'N', 'I', GETDATE(), GETDATE()
             FROM dbo.CostManagement_CommitmentDetails d
@@ -607,7 +614,8 @@ BEGIN
             @bad_uom      = MAX(CASE WHEN po_unit IS NULL OR LTRIM(RTRIM(po_unit)) = '' THEN 1 ELSE 0 END),
             -- 24/11/26 service PO: the price sent is the unit cost (GrPrice), checked after rounding to 2 decimals
             @bad_price    = MAX(CASE WHEN srv_gr_price IS NULL OR srv_gr_price <= 0 THEN 1 ELSE 0 END),
-            @bad_mat_grp  = MAX(CASE WHEN mat_grp IS NULL OR LTRIM(RTRIM(mat_grp)) = '' THEN 1 ELSE 0 END)
+            @bad_mat_grp  = MAX(CASE WHEN mat_grp IS NULL OR LTRIM(RTRIM(mat_grp)) = ''
+                                       OR srv_matl_group IS NULL OR LTRIM(RTRIM(srv_matl_group)) = '' THEN 1 ELSE 0 END)   ---30/11/26 both are S000001 now; kept, no longer fires
         FROM dbo.xx_purchaseorder_line_stg_tbl_ob
         WHERE hdr_record_id = @hdr_record_id;
 
