@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -18,6 +19,7 @@ public sealed class ShkrMaterialService(
 {
     public const string ShkrSapClientName = "ShkrSapMaterial";
     public const string ProcedureName = "dbo.SHK_INT_MATERIAL_PRC";
+    public const string SapDateFormat = "yyyyMMdd";
 
     private readonly ShkrSapApiOptions _options = shkrSapOptions.Value;
     private readonly ShkrDatabaseOptions _databaseOptions = databaseOptions.Value;
@@ -49,13 +51,34 @@ public sealed class ShkrMaterialService(
                  @ProductHierarchy, @LabOffice, @OperationFlag, @ProcessStatus, @CreationDate, @LastUpdateDate);
         """;
 
-    public async Task<List<MaterialItem>> GetMaterialsAsync(string? materialNumber, CancellationToken cancellationToken = default)
+    public static string? ValidateSapDate(string name, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return DateTime.TryParseExact(value.Trim(), SapDateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+            ? null
+            : $"{name} '{value}' is not a date in yyyyMMdd form (for example 20260101). SAP was not called.";
+    }
+
+    private static string? NullIfBlank(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    public async Task<List<MaterialItem>> GetMaterialsAsync(
+        string? materialNumber, string? startDate = null, string? endDate = null, CancellationToken cancellationToken = default)
     {
         var client = httpClientFactory.CreateClient(ShkrSapClientName);
         var requestUri =
             $"/sap/opu/odata/SAP/Z_MATERIAL_DET_SRV/HEADERSet?sap-client={_options.ShkrSapClient}&sap-language={_options.ShkrSapLanguage}";
 
-        var requestBody = new MaterialRequest { MaterialNumber = materialNumber ?? string.Empty };
+        var requestBody = new MaterialRequest
+        {
+            MaterialNumber = materialNumber ?? string.Empty,
+            StartDate = NullIfBlank(startDate),
+            EndDate = NullIfBlank(endDate)
+        };
 
         using var response = await client.PostAsJsonAsync(requestUri, requestBody, RequestSerializerOptions, cancellationToken);
 
@@ -75,16 +98,16 @@ public sealed class ShkrMaterialService(
         var materials = envelope.D.ItemSet?.Results ?? [];
 
         logger.LogInformation(
-            "SAP Material call returned HTTP {StatusCode} with {Count} material(s) (MaterialNumber='{MaterialNumber}').",
-            (int)response.StatusCode, materials.Count, requestBody.MaterialNumber);
+            "SAP Material call returned HTTP {StatusCode} with {Count} material(s) (MaterialNumber='{MaterialNumber}', Start_Date='{StartDate}', End_Date='{EndDate}').",
+            (int)response.StatusCode, materials.Count, requestBody.MaterialNumber, requestBody.StartDate, requestBody.EndDate);
 
         return materials;
     }
 
     public async Task<SyncResult> FetchSapDataToStagingTableAsync(
-        string? materialNumber, CancellationToken cancellationToken = default)
+        string? materialNumber, string? startDate = null, string? endDate = null, CancellationToken cancellationToken = default)
     {
-        var materials = await GetMaterialsAsync(materialNumber, cancellationToken);
+        var materials = await GetMaterialsAsync(materialNumber, startDate, endDate, cancellationToken);
 
         var (staged, errors) = await SaveMaterialsAsync(materials, DateTime.Now.Date, cancellationToken);
 

@@ -10,10 +10,9 @@ public sealed class CreatePurchaseOrderRequest
     [JsonPropertyName("PurchOrg")] public string PurchOrg { get; set; } = string.Empty;
     [JsonPropertyName("PurGroup")] public string PurGroup { get; set; } = string.Empty;
     [JsonPropertyName("Currency")] public string Currency { get; set; } = string.Empty;
-    [JsonPropertyName("DocDate")] public string DocDate { get; set; } = string.Empty;
     [JsonPropertyName("POITEMSet")] public List<PoItemSetItem> PoItemSet { get; set; } = [];
     [JsonPropertyName("POACCOUNTSet")] public List<PoAccountSetItem> PoAccountSet { get; set; } = [];
-    [JsonPropertyName("POSRVSet")] public List<PoServiceSetItem> PoSrvSet { get; set; } = [];
+    [JsonPropertyName("POLIMITSSet")] public List<PoLimitSetItem> PoLimitSet { get; set; } = [];
 }
 
 public sealed class PoItemSetItem
@@ -27,8 +26,6 @@ public sealed class PoItemSetItem
     [JsonPropertyName("PoUnit")] public string PoUnit { get; set; } = string.Empty;
     [JsonPropertyName("TaxCode")] public string TaxCode { get; set; } = string.Empty;
     [JsonPropertyName("Acctasscat")] public string AcctAssCat { get; set; } = string.Empty;
-    [JsonPropertyName("PreqItem")] public string PreqItem { get; set; } = string.Empty;
-    [JsonPropertyName("PreqNo")] public string PreqNo { get; set; } = string.Empty;
 }
 
 public sealed class PoAccountSetItem
@@ -49,12 +46,10 @@ public sealed class PoAccountSetItem
     public string? Activity { get; set; }
 }
 
-public sealed class PoServiceSetItem
+public sealed class PoLimitSetItem
 {
     [JsonPropertyName("PoItem")] public string PoItem { get; set; } = string.Empty;
-    [JsonPropertyName("ShortText")] public string ShortText { get; set; } = string.Empty;
-    [JsonPropertyName("Quantity")] public string Quantity { get; set; } = string.Empty;
-    [JsonPropertyName("BaseUom")] public string BaseUom { get; set; } = string.Empty;
-    [JsonPropertyName("GrPrice")] public string GrPrice { get; set; } = string.Empty;
-    [JsonPropertyName("MatlGroup")] public string MatlGroup { get; set; } = string.Empty;
+    [JsonPropertyName("Limit")] public string Limit { get; set; } = string.Empty;
+    [JsonPropertyName("NoLimit")] public string NoLimit { get; set; } = string.Empty;
+    [JsonPropertyName("ExpValue")] public string ExpValue { get; set; } = string.Empty;
 }

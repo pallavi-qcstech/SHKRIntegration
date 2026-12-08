@@ -40,6 +40,7 @@ builder.Services.AddDeliveries();
 builder.Services.AddInvoices();
 builder.Services.AddProjectRequisition();
 builder.Services.AddPurchaseOrder();
+builder.Services.AddPoInvoice();
 builder.Services.AddChangeOrder();
 builder.Services.AddReservations();
 builder.Services.AddMaterials();

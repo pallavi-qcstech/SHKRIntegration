@@ -50,7 +50,7 @@ public sealed class ShkrPurchaseOrderService(
         }
         catch (Exception ex)
         {
-            var sapCheck = $"ME23N, vendor {header.Vendor}, PR {lines[0].PreqNo}";
+            var sapCheck = $"ME23N, vendor {header.Vendor}";
             var message = ex.ToSapCreateFailureMessage("PO", sapCheck);
             logger.LogError(ex, "Purchase Order create failed for header record_id {RecordId}: {Message}", header.RecordId, message);
             await SaveResultAsync(header.RecordId, new PurchaseOrderCreateResult(false, null, message));
@@ -100,7 +100,6 @@ public sealed class ShkrPurchaseOrderService(
             PurchOrg = header.PurchOrg ?? string.Empty,
             PurGroup = header.PurGroup ?? string.Empty,
             Currency = header.Currency ?? string.Empty,
-            DocDate = header.DocDate ?? string.Empty,
         };
 
         foreach (var line in lines)
@@ -118,8 +117,6 @@ public sealed class ShkrPurchaseOrderService(
                 PoUnit = line.PoUnit ?? string.Empty,
                 TaxCode = line.TaxCode ?? string.Empty,
                 AcctAssCat = line.AcctAssCat ?? string.Empty,
-                PreqItem = line.PreqItem ?? string.Empty,
-                PreqNo = line.PreqNo ?? string.Empty,
             });
 
             request.PoAccountSet.Add(new PoAccountSetItem
@@ -131,14 +128,13 @@ public sealed class ShkrPurchaseOrderService(
                 Activity = NullIfBlank(line.Activity),
             });
 
-            request.PoSrvSet.Add(new PoServiceSetItem
+            var limit = FormatDecimal(line.NetPrice, "0.00");
+            request.PoLimitSet.Add(new PoLimitSetItem
             {
                 PoItem = poItem,
-                ShortText = line.SrvShortText ?? string.Empty,
-                Quantity = FormatServiceQuantity(line.SrvQuantity),
-                BaseUom = line.SrvUom ?? string.Empty,
-                GrPrice = FormatDecimal(line.SrvGrPrice, "0.00"),
-                MatlGroup = line.SrvMatlGroup ?? string.Empty,
+                Limit = limit,
+                NoLimit = string.Empty,
+                ExpValue = limit,
             });
         }
 
@@ -150,9 +146,6 @@ public sealed class ShkrPurchaseOrderService(
 
     private static string FormatQuantity(decimal? value) =>
         value is null ? string.Empty : decimal.Truncate(value.Value).ToString("0", CultureInfo.InvariantCulture);
-
-    private static string FormatServiceQuantity(decimal? value) =>
-        value is null ? string.Empty : Math.Round(value.Value, 2, MidpointRounding.AwayFromZero).ToString("0.00", CultureInfo.InvariantCulture);
 
     private static string? NullIfBlank(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -205,7 +198,7 @@ public sealed class ShkrPurchaseOrderService(
     private async Task<PurchaseOrderHeader?> GetHeaderAsync(long recordId, CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT record_id, comp_code, doc_type, vendor, purch_org, pur_group, currency, doc_date
+            SELECT record_id, comp_code, doc_type, vendor, purch_org, pur_group, currency
             FROM dbo.xx_purchaseorder_hdr_stg_tbl_ob
             WHERE record_id = @RecordId AND process_status = 'N'
             """;
@@ -230,7 +223,6 @@ public sealed class ShkrPurchaseOrderService(
             PurchOrg = GetString(reader, "purch_org"),
             PurGroup = GetString(reader, "pur_group"),
             Currency = GetString(reader, "currency"),
-            DocDate = GetString(reader, "doc_date"),
         };
     }
 
@@ -240,8 +232,7 @@ public sealed class ShkrPurchaseOrderService(
             SELECT
                 record_id, hdr_record_id, po_item, short_text, mat_grp, plant, quantity, po_unit,
                 net_price, price_unit, tax_code, acctasscat, wbs_element, gl_account,
-                network, activity, preq_no, preq_item, delivery_date,
-                item_cat, srv_short_text, srv_quantity, srv_uom, srv_gr_price, srv_matl_group
+                network, activity, delivery_date, item_cat
             FROM dbo.xx_purchaseorder_line_stg_tbl_ob
             WHERE hdr_record_id = @HdrRecordId
             ORDER BY record_id ASC
@@ -275,15 +266,8 @@ public sealed class ShkrPurchaseOrderService(
                 GlAccount = GetString(reader, "gl_account"),
                 Network = GetString(reader, "network"),
                 Activity = GetString(reader, "activity"),
-                PreqNo = GetString(reader, "preq_no"),
-                PreqItem = GetString(reader, "preq_item"),
                 DeliveryDate = GetString(reader, "delivery_date"),
                 ItemCat = GetString(reader, "item_cat"),
-                SrvShortText = GetString(reader, "srv_short_text"),
-                SrvQuantity = GetDecimal(reader, "srv_quantity"),
-                SrvUom = GetString(reader, "srv_uom"),
-                SrvGrPrice = GetDecimal(reader, "srv_gr_price"),
-                SrvMatlGroup = GetString(reader, "srv_matl_group"),
             });
         }
 

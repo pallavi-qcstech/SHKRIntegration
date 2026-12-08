@@ -1,12 +1,13 @@
 USE [PMWeb]
 GO
 
-/****** Object:  StoredProcedure [dbo].[SHK_INT_PURCHASEORDER_OB_PRC]    Script Date: 11/26/2026 8:55:45 AM ******/
+/****** Object:  StoredProcedure [dbo].[SHK_INT_PURCHASEORDER_OB_PRC]    Script Date: 12/2/2026 6:35:28 AM ******/
 SET ANSI_NULLS ON
 GO
 
 SET QUOTED_IDENTIFIER ON
 GO
+
 
 
 /* 
@@ -17,13 +18,7 @@ SCOPE: create-only, SERVICE PO (ItemCat 9), ACCTASSCAT='P' on Network + Activity
 was "item without material" with WBS element or Network + Activity)
 
 MANDATORY parameters: PO Document Type on the project,
-po_item, line quantity > 0, unit cost > 0, tax_code, mat_grp
-, preq_no, preq_item (a service PR item, ITEM_CAT 9), and Network + Activity.
-
-preq_item is CostManagement_CommitmentDetails.MfrNumber .PR Outbound writes the 
-PR's own item number into Estimate_PreBidDetails.MfrNumber on success
-
-PO is always created through a PR and must carry the PR reference.
+po_item, line amount (PO item limit) > 0, tax_code, mat_grp and Network + Activity.
 
 SAP PO number is wtitten back to  -> CostManagement_Commitments.Reference
 and each line's PoItem -> CostManagement_CommitmentDetails.Field10,
@@ -101,7 +96,7 @@ Change Log
 
 */
 
-ALTER PROC [dbo].[SHK_INT_PURCHASEORDER_OB_PRC]
+CREATE PROC [dbo].[SHK_INT_PURCHASEORDER_OB_PRC]
     @TRAN_ID BIGINT   -- dbo.CostManagement_Commitments.Id
 AS
 BEGIN
@@ -120,11 +115,8 @@ BEGIN
     DECLARE @bad_item_qty BIT;
     -- 24/11/26 @bad_deliv / @bad_deliv_past / @deliv_past_date removed: no POSCHEDSet on a service PO
     DECLARE @NL CHAR(2) = CHAR(13) + CHAR(10);
-    DECLARE @non_srv_pr_lines VARCHAR(MAX);   -- 24/11/26 lines whose PR item is not a service PR item
     DECLARE @wbs_srv_lines VARCHAR(MAX);      -- 24/11/26 lines on the WBS element path (not Network + Activity)
     DECLARE @bad_tax BIT;
-    DECLARE @bad_preq_no BIT;
-    DECLARE @bad_preq_item BIT;
     DECLARE @bad_uom BIT;
     DECLARE @bad_price BIT;
     DECLARE @bad_mat_grp BIT;
@@ -413,8 +405,8 @@ BEGIN
             INSERT INTO dbo.xx_purchaseorder_line_stg_tbl_ob
                 (hdr_record_id, po_item, short_text, mat_grp, plant, quantity, po_unit, net_price,
                  price_unit, tax_code, acctasscat, wbs_element, gl_account,
-                 network, activity, preq_no, preq_item, delivery_date, commitment_detail_id,
-                 item_cat, srv_short_text, srv_quantity, srv_uom, srv_gr_price, srv_matl_group,   -- 24/11/26 service PO
+                 network, activity, delivery_date, commitment_detail_id,
+                 item_cat,   -- 24/11/26 service PO
                  process_status, operation_flag, creation_date, last_update_date)
             SELECT
                 @hdr_record_id,
@@ -424,7 +416,7 @@ BEGIN
                 pgm.SpecField1,                        -- plant: same as PR
                 1,                                     ---30/11/26 item quantity (POITEMSet) always 1 (SAP team payload); was line quantity (26/11/26)
                 LTRIM(RTRIM(LEFT(uom.UOM, CHARINDEX(' - ', uom.UOM + ' - ') - 1))),
-                d.ExtCost,                             -- net_price: line total - 24/11/26 staged for reference only, NOT sent
+                d.ExtCost,
                 '1',                                   -- price_unit - 24/11/26 NOT sent (service item)
                 -- NULL when missing, so the mandatory check below rejects it
                 CASE WHEN LEN(taxres.TaxCode) = 2 THEN taxres.TaxCode END,
@@ -437,20 +429,10 @@ BEGIN
                 pgm.SpecField6,                        -- gl_account: same as PR
                 CASE WHEN NULLIF(d.ProjectWBSId, 0) IS NOT NULL THEN ISNULL(wbsnet.ResolvedNetwork, '') ELSE '' END,
                 CASE WHEN NULLIF(d.ProjectWBSId, 0) IS NOT NULL THEN ISNULL(wbsnet.ResolvedActivity, '') ELSE '' END,
-                LEFT(ISNULL(pb.SpecField4, ''), 10),   -- preq_no: SAP PR number (BANFN) written back by PR Outbound
-                LEFT(ISNULL(d.MfrNumber, ''), 5),      -- preq_item: PR line's item number, carried forward by
-                                                        -- PMWeb from Estimate_PreBidDetails.MfrNumber (PR
-                                                        -- Outbound write-back) through Estimate_ProcurementDetails
-                                                        -- to this CommitmentDetails row
                 CONVERT(VARCHAR(10), h.ScheduledDeliveryDate, 104),  -- delivery_date: DD.MM.YYYY - 24/11/26 reference only, NOT sent (no POSCHEDSet)
                 d.Id,                                  -- commitment_detail_id: for the Field10 write-back
-                ---24/11/26 service PO: ItemCat 9 + one POSRVSet service line per PO item
+                ---24/11/26 service PO: ItemCat 9
                 '9',                                                                      -- item_cat
-                LEFT(ISNULL(d.Description, ''), 40),                                      -- srv_short_text: same as the item text
-                ROUND(d.Quantity, 2),                                                     ---30/11/26 srv_quantity: line quantity rounded to 2 decimals (was decimals cut off, 26/11/26)
-                LTRIM(RTRIM(LEFT(uom.UOM, CHARINDEX(' - ', uom.UOM + ' - ') - 1))),       -- srv_uom: same as po_unit
-                d.UnitCost,                                                               -- srv_gr_price: price per unit (rounded to 2 decimals)
-                'S000001',                                                                -- srv_matl_group: always S000001, same as mat_grp and the PR (30/11/26, was PreBid SpecField3)
                 -- Costcenter not sent: not needed with Acctasscat P (26/11/26)
                 'N', 'I', GETDATE(), GETDATE()
             FROM dbo.CostManagement_CommitmentDetails d
@@ -459,11 +441,6 @@ BEGIN
             JOIN dbo.Programs pgm ON pgm.Id = proj.ProgramId
             LEFT JOIN dbo.UOM uom ON uom.Id = d.UOMId
             LEFT JOIN dbo.CostCodes cc ON cc.Id = d.CostCodeId
-            -- PR reference. Header link is stored: Commitment.ProcurementId -> Estimate_Procurements
-            -- .PrebidId -> Estimate_PreBids.
-            LEFT JOIN dbo.Estimate_Procurements prc ON prc.Id = h.ProcurementId
-            LEFT JOIN dbo.Estimate_PreBids pb
-                   ON pb.Id = COALESCE(NULLIF(prc.PrebidId, 0), NULLIF(prc.GeneratedFromPrebidId, 0))
             -- Header SpecField1 holds e.g. 'V2-SA Input VAT 5% for domestic goods purchases' - the
             -- SAP tax code is the text before the first '-'.
             CROSS APPLY (
@@ -605,19 +582,14 @@ BEGIN
 
         ----------Mandatory Field Validation---------
         SELECT
-            -- 30/11/26 item quantity is always 1; service quantity = line quantity rounded to 2 decimals, 0 or blank is rejected
+            -- 30/11/26 item quantity is always 1
             @bad_item_qty = MAX(CASE WHEN po_item IS NULL OR LTRIM(RTRIM(po_item)) = ''
-                                       OR quantity IS NULL OR quantity < 1
-                                       OR srv_quantity IS NULL OR srv_quantity <= 0 THEN 1 ELSE 0 END),   ---30/11/26 service quantity: above 0 (was < 1), 2 decimals are sent
+                                       OR quantity IS NULL OR quantity < 1 THEN 1 ELSE 0 END),
             -- 24/11/26 delivery date checks removed: no POSCHEDSet on a service PO
             @bad_tax     = MAX(CASE WHEN tax_code IS NULL OR LEN(tax_code) <> 2 THEN 1 ELSE 0 END),
-            @bad_preq_no  = MAX(CASE WHEN preq_no IS NULL OR LTRIM(RTRIM(preq_no)) = '' THEN 1 ELSE 0 END),
-            @bad_preq_item = MAX(CASE WHEN preq_item IS NULL OR LTRIM(RTRIM(preq_item)) = '' THEN 1 ELSE 0 END),
             @bad_uom      = MAX(CASE WHEN po_unit IS NULL OR LTRIM(RTRIM(po_unit)) = '' THEN 1 ELSE 0 END),
-            -- 24/11/26 service PO: the price sent is the unit cost (GrPrice), checked after rounding to 2 decimals
-            @bad_price    = MAX(CASE WHEN srv_gr_price IS NULL OR srv_gr_price <= 0 THEN 1 ELSE 0 END),
-            @bad_mat_grp  = MAX(CASE WHEN mat_grp IS NULL OR LTRIM(RTRIM(mat_grp)) = ''
-                                       OR srv_matl_group IS NULL OR LTRIM(RTRIM(srv_matl_group)) = '' THEN 1 ELSE 0 END)   ---30/11/26 both are S000001 now; kept, no longer fires
+            @bad_price    = MAX(CASE WHEN net_price IS NULL OR net_price <= 0 THEN 1 ELSE 0 END),
+            @bad_mat_grp  = MAX(CASE WHEN mat_grp IS NULL OR LTRIM(RTRIM(mat_grp)) = '' THEN 1 ELSE 0 END)   ---30/11/26 S000001 now; kept, no longer fires.
         FROM dbo.xx_purchaseorder_line_stg_tbl_ob
         WHERE hdr_record_id = @hdr_record_id;
 
@@ -627,21 +599,19 @@ BEGIN
         FROM dbo.xx_purchaseorder_hdr_stg_tbl_ob
         WHERE record_id = @hdr_record_id;
 
-        IF @bad_doc_type = 1 OR @bad_item_qty = 1 OR @bad_tax = 1 OR @bad_preq_no = 1
-           OR @bad_preq_item = 1 OR @bad_uom = 1 OR @bad_price = 1 OR @bad_mat_grp = 1 OR @bad_vendor = 1 OR @bad_currency = 1
+        IF @bad_doc_type = 1 OR @bad_item_qty = 1 OR @bad_tax = 1
+           OR @bad_uom = 1 OR @bad_price = 1 OR @bad_mat_grp = 1 OR @bad_vendor = 1 OR @bad_currency = 1
         BEGIN
             -- one line per failing field; STUFF removes the leading line break
             SET @ERROR_DESC = STUFF(
                   CASE WHEN @bad_doc_type = 1 THEN @NL + 'PO Document Type is not set on the project (Project > PO Document Type, e.g. ZLOC).' ELSE '' END
                 + CASE WHEN @bad_vendor = 1 THEN @NL + 'Vendor missing - the Commitment has no vendor company, or the company has no SAP vendor number (Company Code).' ELSE '' END
                 + CASE WHEN @bad_currency = 1 THEN @NL + 'Currency missing on the Commitment header.' ELSE '' END
-                + CASE WHEN @bad_item_qty = 1 THEN @NL + 'Line item number must not be blank and quantity must be above 0 (rounded to 2 decimal places before sending to SAP).' ELSE '' END
+                + CASE WHEN @bad_item_qty = 1 THEN @NL + 'Line item number missing on one or more PO lines.' ELSE '' END
                 + CASE WHEN @bad_uom = 1 THEN @NL + 'Unit of measure missing on one or more Commitment lines.' ELSE '' END
-                + CASE WHEN @bad_price = 1 THEN @NL + 'Unit cost must be greater than zero on every Commitment line (sent to SAP as the service price).' ELSE '' END
-                + CASE WHEN @bad_mat_grp = 1 THEN @NL + 'Material group missing on the PreBid (PR) this Commitment was generated from - it must be filled, as it is sent to SAP on the PR.' ELSE '' END
-                + CASE WHEN @bad_tax = 1 THEN @NL + 'Tax code missing or invalid (Commitment SpecField1 must start with a 2-character SAP tax code, e.g. ''V2-...'').' ELSE '' END
-                + CASE WHEN @bad_preq_no = 1 THEN @NL + 'SAP PR number missing - the Commitment must come from a Procurement generated from a PR that was successfully sent to SAP.' ELSE '' END
-                + CASE WHEN @bad_preq_item = 1 THEN @NL + 'PR item not found - one or more Commitment lines have no MfrNumber (PR line reference) carried forward from the PreBid line.' ELSE '' END,
+                + CASE WHEN @bad_price = 1 THEN @NL + 'Line amount must be greater than zero on every Commitment line (sent to SAP as the PO item limit, rounded to 2 decimal places).' ELSE '' END
+                + CASE WHEN @bad_mat_grp = 1 THEN @NL + 'Material group missing on one or more PO lines.' ELSE '' END
+                + CASE WHEN @bad_tax = 1 THEN @NL + 'Tax code missing or invalid (Commitment SpecField1 must start with a 2-character SAP tax code, e.g. ''V2-...'').' ELSE '' END,
                 1, 2, '');
 
             UPDATE dbo.xx_purchaseorder_hdr_stg_tbl_ob
@@ -681,69 +651,6 @@ BEGIN
             RETURN -1;
         END
 
-        ----------Service PR item Validation---------  24/11/26
-        ---- Every PO is a service PO (ItemCat 9), so each line's PR item must be a service PR item:
-        ---- the PR line that was sent to SAP successfully (PR staging header sap_pr_id = preq_no,
-        ---- process_status 'S', line prebid_line_no = preq_item) must have item_cat '9'. A PR sent
-        ---- before the service PR change (or not found in PR staging) stops the PO before SAP is called.
-
-        SET @non_srv_pr_lines = STUFF((
-            SELECT ', ' + ISNULL(l.po_item, '?') + ' (PR ' + ISNULL(l.preq_no, '?') + ' item ' + ISNULL(l.preq_item, '?') + ')'
-            FROM dbo.xx_purchaseorder_line_stg_tbl_ob l
-            WHERE l.hdr_record_id = @hdr_record_id
-              AND NOT EXISTS (
-                    SELECT 1
-                    FROM dbo.xx_projectrequisition_hdr_stg_tbl_ob prh
-                    JOIN dbo.xx_projectrequisition_line_stg_tbl_ob prl ON prl.hdr_record_id = prh.record_id
-                    WHERE LTRIM(RTRIM(prh.sap_pr_id)) = LTRIM(RTRIM(l.preq_no))
-                      AND prh.process_status = 'S'
-                      AND LTRIM(RTRIM(prl.prebid_line_no)) = LTRIM(RTRIM(l.preq_item))
-                      AND prl.item_cat = '9')
-            ORDER BY l.po_item
-            FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
-
-        IF @non_srv_pr_lines IS NOT NULL
-        BEGIN
-            SET @ERROR_DESC = 'Every PO is created as a service PO, but the PR item of line(s) ' + @non_srv_pr_lines
-                + ' was not created as a service PR item (or was not found in the PR integration records). '
-                + 'The PO must come from a service PR.';
-
-            UPDATE dbo.xx_purchaseorder_hdr_stg_tbl_ob
-            SET process_status = 'E', error_msg = LEFT(@ERROR_DESC, 2000), last_update_date = GETDATE()
-            WHERE record_id = @hdr_record_id;
-
-            UPDATE dbo.xx_purchaseorder_line_stg_tbl_ob
-            SET process_status = 'E', error_msg = LEFT(@ERROR_DESC, 2000), last_update_date = GETDATE()
-            WHERE hdr_record_id = @hdr_record_id;
-
-            UPDATE dbo.xx_integration_tbl
-            SET status = 'E', error_msg = @ERROR_DESC, last_update_date = GETDATE()
-            WHERE record_id = @queue_record_id;
-
-            IF @DocumentId IS NOT NULL
-            BEGIN
-                EXEC dbo.Workflow_ExecuteDocumentAction
-                    @StepActionGUID = '00000000-0000-0000-0000-000000000000'
-                    ,@ActionTypeId = 3
-                    ,@DeliveredToStepId = @PrevStepId
-                    ,@DelegateToIds = N'0'
-                    ,@TeamInputIds = N'0'
-                    ,@DocumentId = @DocumentId
-                    ,@ActionComment = @ERROR_DESC
-                    ,@UserId = 5
-                    ,@TeamInputCanEditRecord = 0
-                    ,@TeamInputCanEditNotes = 0
-                    ,@TeamInputCanEditAttachments = 0
-                    ,@ActionSource = N'Website';
-
-                EXEC dbo.Workflow_CalculateCurrentPendingStepId @DocumentId = @DocumentId;
-                EXEC dbo.Workflow_UpdateDocumentCurrentPendingStepId @DocumentId = @DocumentId, @CurrentPendingStepId = @PrevStepId;
-                EXEC dbo.Workflow_RecalculateDueDate @DocumentId = @DocumentId;
-            END
-
-            SELECT @ERROR_DESC AS Message;
-            RETURN -1;
-        END
 
         ----------Service line account assignment Validation---------  24/11/26
         ---- Service POs are on Network + Activity only (same as service PR). A line on the WBS element

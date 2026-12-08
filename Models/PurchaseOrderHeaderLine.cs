@@ -9,7 +9,6 @@ public sealed class PurchaseOrderHeader
     public string? PurchOrg { get; set; }
     public string? PurGroup { get; set; }
     public string? Currency { get; set; }
-    public string? DocDate { get; set; }
 }
 
 public sealed class PurchaseOrderLine
@@ -31,13 +30,6 @@ public sealed class PurchaseOrderLine
     public string? GlAccount { get; set; }
     public string? Network { get; set; }
     public string? Activity { get; set; }
-    public string? PreqNo { get; set; }
-    public string? PreqItem { get; set; }
     public string? DeliveryDate { get; set; }
     public string? ItemCat { get; set; }
-    public string? SrvShortText { get; set; }
-    public decimal? SrvQuantity { get; set; }
-    public string? SrvUom { get; set; }
-    public decimal? SrvGrPrice { get; set; }
-    public string? SrvMatlGroup { get; set; }
 }

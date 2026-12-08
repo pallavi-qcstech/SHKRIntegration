@@ -6,6 +6,14 @@ public sealed class MaterialRequest
 {
     public string MaterialNumber { get; set; } = string.Empty;
 
+    [JsonPropertyName("Start_Date")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartDate { get; set; }
+
+    [JsonPropertyName("End_Date")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EndDate { get; set; }
+
     public object[] ItemSet { get; set; } = [];
 }
 

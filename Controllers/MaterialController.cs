@@ -8,9 +8,20 @@ namespace SHKRIntegration.Controllers;
 public sealed class MaterialController(ShkrMaterialService materialService) : ControllerBase
 {
     [HttpPost("material")]
-    public async Task<IActionResult> Sync([FromQuery] string? materialNumber, CancellationToken cancellationToken)
+    public async Task<IActionResult> Sync(
+        [FromQuery] string? materialNumber,
+        [FromQuery(Name = "Start_Date")] string? startDate,
+        [FromQuery(Name = "End_Date")] string? endDate,
+        CancellationToken cancellationToken)
     {
-        var result = await materialService.FetchSapDataToStagingTableAsync(materialNumber, cancellationToken);
+        var dateError = ShkrMaterialService.ValidateSapDate("Start_Date", startDate)
+            ?? ShkrMaterialService.ValidateSapDate("End_Date", endDate);
+        if (dateError is not null)
+        {
+            return BadRequest(dateError);
+        }
+
+        var result = await materialService.FetchSapDataToStagingTableAsync(materialNumber, startDate, endDate, cancellationToken);
         return Ok(result);
     }
 }
