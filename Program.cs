@@ -38,7 +38,6 @@ builder.Services.AddWBS();
 builder.Services.AddSalesOrders();
 builder.Services.AddDeliveries();
 builder.Services.AddInvoices();
-builder.Services.AddProjectRequisition();
 builder.Services.AddPurchaseOrder();
 builder.Services.AddPoInvoice();
 builder.Services.AddChangeOrder();

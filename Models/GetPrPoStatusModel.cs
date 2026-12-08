@@ -2,18 +2,6 @@ using System.Text.Json.Serialization;
 
 namespace SHKRIntegration.Models;
 
-public sealed class GetPrStatusEntry
-{
-    [JsonPropertyName("purchase_requsition")]
-    public string? PurchaseRequisition { get; set; }
-
-    [JsonPropertyName("pr_type")]
-    public string? PrType { get; set; }
-
-    [JsonPropertyName("status")]
-    public string? Status { get; set; }
-}
-
 public sealed class GetPoStatusEntry
 {
     [JsonPropertyName("purchase_order")]

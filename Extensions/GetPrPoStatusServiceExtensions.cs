@@ -10,7 +10,6 @@ public static class GetPrPoStatusServiceExtensions
         services.AddShkrSapHttpClientNoRetry(ShkrGetPrPoStatusServiceBase.ShkrSapClientName);
 
         services.Configure<ShkrGetPrPoStatusOptions>(configuration.GetSection(ShkrGetPrPoStatusOptions.SectionName));
-        services.AddSingleton<ShkrGetPrStatusService>();
         services.AddSingleton<ShkrGetPoStatusService>();
 
         return services;
