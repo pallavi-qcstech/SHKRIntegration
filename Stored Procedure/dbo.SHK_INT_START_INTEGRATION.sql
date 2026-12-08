@@ -1,7 +1,7 @@
 USE [PMWeb]
 GO
 
-/****** Object:  StoredProcedure [dbo].[SHK_INT_START_INTEGRATION]    Script Date: 10/28/2026 8:13:53 AM ******/
+/****** Object:  StoredProcedure [dbo].[SHK_INT_START_INTEGRATION]    Script Date: 12/2/2026 6:41:58 AM ******/
 SET ANSI_NULLS ON
 GO
 
@@ -9,7 +9,8 @@ SET QUOTED_IDENTIFIER ON
 GO
 
 
-ALTER PROCEDURE [dbo].[SHK_INT_START_INTEGRATION]
+
+CREATE PROCEDURE [dbo].[SHK_INT_START_INTEGRATION]
 
 AS 
 BEGIN
@@ -57,7 +58,7 @@ BEGIN
 		 WHEN wrt.RecordName = 'Commitments' THEN 'SHK_INT_PURCHASEORDER_OB_PRC'
 		 WHEN wrt.RecordName = 'CommitmentCOs' THEN 'SHK_INT_CHANGEORDER_OB_PRC'
 		 WHEN wrt.RecordName = 'ONLINECHANGEREQUESTS' THEN 'ALF_SAP_INT_RFC'
-		 WHEN wrt.RecordName = 'ProgressInvoices' THEN 'ALF_SAP_INT_GRN'
+		 WHEN wrt.RecordName = 'ProgressInvoices' THEN 'SHK_INT_POINVOICE_OB_PRC'   ---02/12/26 PO invoice (was ALF_SAP_INT_GRN, AlFuttaim)
 		 END 
 		,'N'
 		,GETDATE()
@@ -87,5 +88,4 @@ BEGIN
 	SET NOCOUNT OFF;
 END
 GO
-
 

@@ -1,7 +1,7 @@
 USE [PMWeb]
 GO
 
-/****** Object:  StoredProcedure [dbo].[SHK_INT_SOINVOICE_IB_PRC]    Script Date: 11/23/2026 4:03:50 AM ******/
+/****** Object:  StoredProcedure [dbo].[SHK_INT_SODELIVERY_IB_PRC]    Script Date: 12/2/2026 6:40:13 AM ******/
 SET ANSI_NULLS ON
 GO
 
@@ -12,7 +12,7 @@ GO
 
 
 
-CREATE       PROC [dbo].[SHK_INT_SOINVOICE_IB_PRC] 
+CREATE     PROC [dbo].[SHK_INT_SODELIVERY_IB_PRC] 
 AS
 
 SET XACT_ABORT ON
@@ -22,8 +22,8 @@ DECLARE @ERROR_STATUS INT;
 
 BEGIN
 /* 
-Procedure which is called from SO Invoice scheduled service
-It picks all new data from staging table (process_status=N) and creates/updates requisitions in PMWeb
+Procedure which is called from SO Delivery scheduled service
+It picks all new data from staging table (process_status=N) and creates/updates production and production details in PMWeb
 
 1. Check the delivery number (Reference field), if it does not exist , create a new record. If its forst delivery use AddProduction, if not then use AddNextProduction
 2. If delivery number exists in PMWeb, update production lines. If delivered qty = total scheduled qty then mark as done
@@ -31,7 +31,7 @@ It picks all new data from staging table (process_status=N) and creates/updates 
 4. Deliverylinenumber is stored in Field1. Delivery line is linked to contract/contractCO line based on SaleOdrerItem
 
 Change Log
-22/11/26 - Roopal C - New procedure
+7/9/26 - Roopal C - New procedure
 				
 */
 SET NOCOUNT ON
@@ -417,5 +417,4 @@ END CATCH
 SET NOCOUNT OFF
 END
 GO
-
 

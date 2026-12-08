@@ -1,7 +1,7 @@
 USE [PMWeb]
 GO
 
-/****** Object:  StoredProcedure [dbo].[SHK_INT_PRODUCTHIERARCHY_PRC]    Script Date: 11/19/2026 12:47:57 PM ******/
+/****** Object:  StoredProcedure [dbo].[SHK_INT_PRODUCTHIERARCHY_PRC]    Script Date: 12/2/2026 6:32:51 AM ******/
 SET ANSI_NULLS ON
 GO
 

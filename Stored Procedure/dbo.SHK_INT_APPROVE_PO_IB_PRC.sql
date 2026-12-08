@@ -1,7 +1,7 @@
 USE [PMWeb]
 GO
 
-/****** Object:  StoredProcedure [dbo].[SHK_INT_APPROVE_PO_IB_PRC]    Script Date: 11/26/2026 8:51:54 AM ******/
+/****** Object:  StoredProcedure [dbo].[SHK_INT_APPROVE_PO_IB_PRC]    Script Date: 12/1/2026 12:10:57 PM ******/
 SET ANSI_NULLS ON
 GO
 
@@ -12,7 +12,8 @@ GO
 
 
 
-CREATE   PROC [dbo].[SHK_INT_APPROVE_PO_IB_PRC]
+
+CREATE  PROC [dbo].[SHK_INT_APPROVE_PO_IB_PRC]
 AS
 
 SET XACT_ABORT ON
@@ -188,6 +189,7 @@ END CATCH
 
 SET NOCOUNT OFF
 END
+
 
 GO
 

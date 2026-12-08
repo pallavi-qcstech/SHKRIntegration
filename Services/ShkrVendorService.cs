@@ -30,7 +30,13 @@ public sealed class ShkrVendorService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("ShkrVendorService started - ProcessId: {ProcessId}", Environment.ProcessId);
+        if (!_vendorOptions.DailyRunEnabled)
+        {
+            logger.LogWarning("ShkrVendorService: daily scheduled Vendor sync is OFF (Vendor:DailyRunEnabled = false) - ProcessId: {ProcessId}", Environment.ProcessId);
+            return;
+        }
+
+        logger.LogInformation("ShkrVendorService started - daily run at {DailyRunTimeUtc} UTC - ProcessId: {ProcessId}", _vendorOptions.DailyRunTimeUtc, Environment.ProcessId);
 
         while (!stoppingToken.IsCancellationRequested)
         {

@@ -1,7 +1,7 @@
 USE [PMWeb]
 GO
 
-/****** Object:  StoredProcedure [dbo].[SHK_INT_SALEORDER_IB_PRC]    Script Date: 11/21/2026 6:08:46 AM ******/
+/****** Object:  StoredProcedure [dbo].[SHK_INT_SALEORDER_IB_PRC]    Script Date: 12/2/2026 6:36:38 AM ******/
 SET ANSI_NULLS ON
 GO
 
@@ -49,6 +49,7 @@ DECLARE
 ,@onlyitemchange             bigint
 ,@newlineaddedinso           bigint
 ,@existinglinechange         bigint
+,@vatamount					 bigint
 
 DECLARE @Result TABLE (ID BIGINT);
 
@@ -166,8 +167,9 @@ AND l.process_status = 'E'
 ---Mark as error if there are multiple original sales order reference against a given return order, or if there is no original order reference
 UPDATE h SET h.process_status = 'E', h.error_msg = 'No original sales order or multiple original sales order reference'
 FROM xx_salesorder_hdr_stg_tbl_ib h
-WHERE h.IsReturnOrder = 1
-AND NOT EXISTS (select count(distinct l.OriginalSalesOrder)
+WHERE h.process_status = 'N'
+AND h.IsReturnOrder = 1
+AND EXISTS (select count(distinct l.OriginalSalesOrder)
 			from xx_salesorder_line_stg_tbl_ib l
 			where l.hdr_record_id = h.record_id
 			and (l.OriginalSalesOrder is not null and l.OriginalSalesOrder <> '')
@@ -277,10 +279,11 @@ IF @operation_flag = 'I' AND @IsReturnOrder = 0
 		---Insert lines
 		INSERT INTO dbo.CostManagement_ContractDetails
 			(ContractId,Linenumber,ItemId,Description,Quantity,CurrencyId,
-			UOMId,UnitCost,TotalCost,TotalPrice,
-			CostCodeId,Field1,Field2,Field3)
+			UOMId,UnitCost,TotalCost,TotalPrice,Tax,
+			CostCodeId,Field1,Field2,Field3
+			)
 		SELECT @pmweb_hdr_id, cast(l.linenumber as bigint),l.pmwebitemid,l.ItemDescription,l.Quantity,@CurrencyId,
-			u.Id,cast(l.NetValueWithTax/l.Quantity as decimal(32,5)),l.NetValueWithTax,l.NetValueWithTax,
+			u.Id,cast(l.NetValueWithTax/l.Quantity as decimal(32,5)),l.NetValueWithTax,l.NetValueWithTax,l.TotalVatAmount,
 			l.pmwebcostcodeid,l.QuotationNumber,l.QuotationItem,l.LineNumber
 		FROM xx_salesorder_line_stg_tbl_ib l
 		JOIN dbo.UOM u ON u.UOM = l.Uom
@@ -344,14 +347,14 @@ IF @operation_flag = 'I' AND @IsReturnOrder = 1
 				,OwnerBudget,MarkupPct,Markup,TotalPrice
 				,CostCodeId,ContractCOId,ItemCode,CurrencyId
 				,Field1,Field2,Field3
-				,ContractLineId,Modifier,ModifiedOn)
+				,ContractLineId,Modifier,ModifiedOn,Tax)
 		SELECT cast(l.linenumber as bigint),
 				l.ItemDescription,(select id from dbo.uom where uom=l.uom), l.Quantity,
 				cast(l.NetValueWithTax/l.Quantity as decimal(32,5)),
 				l.NetValueWithTax,0,0,l.NetValueWithTax,
 				l.pmwebcostcodeid,@pmweb_contractco_id,l.pmwebitemid,@CurrencyId,
 				l.QuotationNumber,l.QuotationItem,l.LineNumber
-				,l.pmweb_original_contract_line_id,5,GETDATE()
+				,l.pmweb_original_contract_line_id,5,GETDATE(),l.TotalVatAmount
 		FROM xx_salesorder_line_stg_tbl_ib l
 		WHERE l.hdr_record_id = @record_id
 
@@ -451,6 +454,7 @@ IF @operation_flag = 'U' AND @IsReturnOrder = 0
 						,l.pmwebcostcodeid
 						,l.QuotationNumber
 						,l.QuotationItem
+						,l.TotalVatAmount
 					FROM xx_salesorder_line_stg_tbl_ib l
 					JOIN xx_salesorder_hdr_stg_tbl_ib h ON h.record_id = l.hdr_record_id
 					JOIN dbo.UOM u ON u.UOM = l.Uom
@@ -470,13 +474,14 @@ IF @operation_flag = 'U' AND @IsReturnOrder = 0
 					,tgt.Field2 = src.QuotationItem
 					,tgt.modifier = 5
 					,tgt.modifiedOn = getdate()
+					,tgt.Tax = src.TotalVatAmount
 			WHEN NOT MATCHED THEN
 				INSERT
 					(ContractId,Linenumber,ItemId,Description,Quantity,CurrencyId,
-					UOMId,UnitCost,TotalCost,TotalPrice,CostCodeId,Field1,Field2,Field3)
+					UOMId,UnitCost,TotalCost,TotalPrice,CostCodeId,Field1,Field2,Field3,Tax)
 				VALUES
 					(src.contract_id,src.linenumber,src.pmwebitemid,src.ItemDescription,src.Quantity,src.currencyid,
-					src.uomId,src.UnitCost,src.TotalCost,src.TotalCost,src.pmwebcostcodeid,src.QuotationNumber,src.QuotationItem,src.LineNumber);
+					src.uomId,src.UnitCost,src.TotalCost,src.TotalCost,src.pmwebcostcodeid,src.QuotationNumber,src.QuotationItem,src.LineNumber,src.TotalVatAmount);
 
 			PRINT CONCAT('after merge, rows = ', @@ROWCOUNT)
 
@@ -512,6 +517,7 @@ IF @operation_flag = 'U' AND @IsReturnOrder = 0
 						,l.pmwebcostcodeid
 						,l.QuotationNumber
 						,l.QuotationItem
+						,l.TotalVatAmount
 					FROM xx_salesorder_line_stg_tbl_ib l
 					JOIN xx_salesorder_hdr_stg_tbl_ib h ON h.record_id = l.hdr_record_id
 					JOIN dbo.CostManagement_ContractDetails x ON h.pmweb_hdr_id = x.ContractId AND x.field3 = l.LineNumber
@@ -531,7 +537,8 @@ IF @operation_flag = 'U' AND @IsReturnOrder = 0
 					,tgt.Field1 = src.QuotationNumber
 					,tgt.Field2 = src.QuotationItem
 					,tgt.modifier = 5
-					,tgt.modifiedOn = getdate();
+					,tgt.modifiedOn = getdate()
+					,tgt.Tax = src.TotalVatAmount;
 		
 			PRINT CONCAT('after merge of updating existing contract line, rows = ', @@ROWCOUNT)
 
@@ -590,6 +597,7 @@ IF @operation_flag = 'U' AND @IsReturnOrder = 0
 						,l.pmwebcostcodeid
 						,l.QuotationNumber
 						,l.QuotationItem
+						,l.TotalVatAmount
 					FROM xx_salesorder_line_stg_tbl_ib l
 					JOIN xx_salesorder_hdr_stg_tbl_ib h ON h.record_id = l.hdr_record_id
 					JOIN dbo.UOM u ON u.UOM = l.Uom
@@ -600,10 +608,10 @@ IF @operation_flag = 'U' AND @IsReturnOrder = 0
 			WHEN NOT MATCHED THEN
 				INSERT
 					(ContractId,Linenumber,ItemId,Description,Quantity,CurrencyId,
-					UOMId,UnitCost,TotalCost,TotalPrice,CostCodeId,Field1,Field2,Field3)
+					UOMId,UnitCost,TotalCost,TotalPrice,CostCodeId,Field1,Field2,Field3,Tax)
 				VALUES
 					(src.contract_id,src.linenumber,src.pmwebitemid,src.ItemDescription,src.Quantity,src.currencyid,
-					src.uomId,src.UnitCost,src.TotalCost,src.TotalCost,src.pmwebcostcodeid,src.QuotationNumber,src.QuotationItem,src.LineNumber);
+					src.uomId,src.UnitCost,src.TotalCost,src.TotalCost,src.pmwebcostcodeid,src.QuotationNumber,src.QuotationItem,src.LineNumber,src.TotalVatAmount);
 
 			PRINT CONCAT('after merge of inserting new line in contract, rows = ', @@ROWCOUNT)
 
@@ -788,5 +796,4 @@ END CATCH
 SET NOCOUNT OFF
 END
 GO
-
 

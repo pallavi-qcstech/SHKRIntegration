@@ -1,7 +1,7 @@
 USE [PMWeb]
 GO
 
-/****** Object:  StoredProcedure [dbo].[SHK_INT_APPROVE_PR_IB_PRC]    Script Date: 11/20/2026 5:20:38 AM ******/
+/****** Object:  StoredProcedure [dbo].[SHK_INT_APPROVE_BUDGET_IB_PRC]    Script Date: 12/1/2026 12:09:58 PM ******/
 SET ANSI_NULLS ON
 GO
 
@@ -9,12 +9,7 @@ SET QUOTED_IDENTIFIER ON
 GO
 
 
-
-
-
-
-
-ALTER   PROC [dbo].[SHK_INT_APPROVE_PR_IB_PRC]
+CREATE   PROC [dbo].[SHK_INT_APPROVE_BUDGET_IB_PRC]
 AS
 
 SET XACT_ABORT ON
@@ -45,12 +40,12 @@ DECLARE
 ,@CurrStepId BIGINT
 ,@DocumentId BIGINT
 ,@tran_id BIGINT
-,@last_action_id BIGINT ---24/11/26 last workflow action before the Reject, to check PMWeb recorded it
+,@ProjectNumber varchar(50)
 
 ,@hdr_record_id BIGINT = 0
 ,@URL NVARCHAR(500)
 ,@MSG VARCHAR(MAX)
-,@BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Inbound/prstatus' ---26/11/26 host Shaker.pmweb.local (was localhost), the same as the PR/PO/CO outbound procedures
+,@BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Inbound/getProjectStatus' 
 
 SET @ERROR_DESC=''
 SET @ERROR_STATUS=0
@@ -65,10 +60,9 @@ IF CURSOR_STATUS('global','bid_cursor')>=-1
 DECLARE bid_cursor CURSOR FOR
     select record_id,wf_document_id,wf_curr_step_id,wf_prev_step_id,tran_id
         from xx_integration_tbl
-        where tran_type = 'PREBID'
+        where tran_type = 'BudgetRequests'
         and status = 'P' ---pending for erp approval status
-        and (erp_txn_number is not null and erp_txn_number <> '')
-        and exists (select 1 from dbo.Workflow_Documents wd ---20/11/26 only documents still at the Integration step
+        and exists (select 1 from dbo.Workflow_Documents wd 
                     where wd.Id = xx_integration_tbl.wf_document_id
                     and wd.CurrentPendingStepId = xx_integration_tbl.wf_curr_step_id)
 
@@ -81,7 +75,12 @@ BEGIN
     SET @ERROR_STATUS=0
     SET @ERROR_DESC=''
 
-    SELECT @URL = CONCAT(@BASE_URL, '?recordId=', @record_id);
+	SET @ProjectNumber = (Select top 1 replace(project_code,' ','%20') 
+						  from xx_budget_hdr_stg_tbl_ob 
+						  where pmweb_budget_id=@tran_id and process_status='S' and attribute1='BudgetRequests')
+
+
+    SELECT @URL = CONCAT(@BASE_URL, '?projectNumber=', @ProjectNumber);
     EXEC dbo.SHK_INT_APICALL_PRC @URL = @URL, @MSG = @MSG OUTPUT;
 
     SELECT @erp_approval_status = erp_approval_status, @erp_approval_comments = erp_approval_comments
@@ -91,7 +90,7 @@ BEGIN
     IF @erp_approval_status = 'Approved'
         BEGIN
             UPDATE xx_integration_tbl
-            SET status = 'S', error_msg = 'PR Approved'
+            SET status = 'S', error_msg = 'PO Approved'
             WHERE record_id = @record_id
 
             --Complete workflow
@@ -117,16 +116,15 @@ BEGIN
         END
     ELSE IF @erp_approval_status = 'Rejected'
         BEGIN
-            ---24/11/26 Reject the workflow (ActionTypeId 5) with status Rejected - no longer returned to the previous approver (ActionTypeId 3)
-            SET @last_action_id = ISNULL((SELECT MAX(a.Id)
-                                          FROM dbo.Workflow_DocumentStepActions a
-                                          INNER JOIN dbo.Workflow_DocumentSteps s ON s.Id = a.DocumentStepId
-                                          WHERE s.DocumentId = @DocumentId), 0)
+            UPDATE xx_integration_tbl
+            SET status = 'E', error_msg = @ERROR_DESC
+            WHERE record_id = @record_id
 
+            --Return workflow to previous approver
             EXEC dbo.Workflow_ExecuteDocumentAction
                     @StepActionGUID = '00000000-0000-0000-0000-000000000000'
-                    ,@ActionTypeId = 5
-                    ,@DeliveredToStepId = 0
+                    ,@ActionTypeId = 3
+                    ,@DeliveredToStepId = @PrevStepId
                     ,@DelegateToIds = N'0'
                     ,@TeamInputIds = N'0'
                     ,@DocumentId = @DocumentId
@@ -137,29 +135,9 @@ BEGIN
                     ,@TeamInputCanEditAttachments = 0
                     ,@ActionSource = N'Website';
 
-            ---24/11/26 only when PMWeb recorded the Reject (it writes nothing if Reject is not allowed on the step for user 5)
-            IF EXISTS (SELECT 1
-                       FROM dbo.Workflow_DocumentStepActions a
-                       INNER JOIN dbo.Workflow_DocumentSteps s ON s.Id = a.DocumentStepId
-                       WHERE s.DocumentId = @DocumentId
-                       AND a.Id > @last_action_id
-                       AND a.ActionTypeId = 5)
-                BEGIN
-                    UPDATE xx_integration_tbl
-                    SET status = 'E', error_msg = 'PR Rejected'
-                    WHERE record_id = @record_id
-
-                    EXEC dbo.Workflow_CalculateCurrentPendingStepId @DocumentId=@DocumentId
-                    EXEC dbo.Workflow_UpdateDocumentCurrentPendingStepId @DocumentId=@DocumentId,@CurrentPendingStepId=0
-                    EXEC dbo.Workflow_UpdateWorkflowDocumentStatus @DocumentId=@DocumentId,@ActionTypeId=5,@StepId=@CurrStepId,@UserId=5,@ChangeLastAction=0
-                END
-            ELSE
-                BEGIN
-                    ---24/11/26 workflow not changed; row stays P
-                    UPDATE xx_integration_tbl
-                    SET error_msg = 'PR Rejected in SAP, but PMWeb did not record the Reject action (Reject not allowed on this step for user 5?). Workflow not changed.'
-                    WHERE record_id = @record_id
-                END
+            EXEC dbo.Workflow_CalculateCurrentPendingStepId @DocumentId=@DocumentId
+            EXEC dbo.Workflow_UpdateDocumentCurrentPendingStepId @DocumentId=@DocumentId,@CurrentPendingStepId=@PrevStepId
+            EXEC dbo.Workflow_RecalculateDueDate @DocumentId=@DocumentId
         END
 
 
@@ -190,4 +168,6 @@ END CATCH
 
 SET NOCOUNT OFF
 END
+
 GO
+

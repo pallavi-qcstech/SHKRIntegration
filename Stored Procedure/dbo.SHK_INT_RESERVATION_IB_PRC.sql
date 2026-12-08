@@ -1,6 +1,7 @@
 USE [PMWeb]
 GO
 
+/****** Object:  StoredProcedure [dbo].[SHK_INT_RESERVATION_IB_PRC]    Script Date: 12/2/2026 6:36:06 AM ******/
 SET ANSI_NULLS ON
 GO
 
@@ -8,7 +9,9 @@ SET QUOTED_IDENTIFIER ON
 GO
 
 
-CREATE   PROC [dbo].[SHK_INT_RESERVATION_IB_PRC]
+
+
+CREATE    PROC [dbo].[SHK_INT_RESERVATION_IB_PRC]
 AS
 
 SET XACT_ABORT ON
@@ -76,9 +79,9 @@ SET pmweb_wbs_id = act.Id
 FROM dbo.xx_sap_reservation_details_stg_tbl_ib s
 JOIN dbo.WBSConfiguration wc ON wc.ProjectId = s.pmweb_project_id
 JOIN dbo.WBS net ON net.ConfigurationId = wc.Id
-	AND LEFT(net.Description, CHARINDEX('|', net.Description + '|') - 1) = s.Network
+	AND net.Code = s.Network
 JOIN dbo.WBS act ON act.ParentId = net.Id
-	AND LEFT(act.Description, CHARINDEX('|', act.Description + '|') - 1) = s.Activity
+	AND net.Code = s.Activity
 WHERE s.process_status = 'N'
 
 --Update to E where PMWeb ids are not found
@@ -128,4 +131,6 @@ END CATCH
 
 SET NOCOUNT OFF
 END
+
 GO
+

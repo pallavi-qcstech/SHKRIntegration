@@ -1,12 +1,13 @@
 USE [PMWeb]
 GO
 
-/****** Object:  StoredProcedure [dbo].[SHK_INT_PROJECTREQUISITION_OB_PRC]    Script Date: 11/26/2026 8:55:00 AM ******/
+/****** Object:  StoredProcedure [dbo].[SHK_INT_PROJECTREQUISITION_OB_PRC]    Script Date: 12/2/2026 6:34:38 AM ******/
 SET ANSI_NULLS ON
 GO
 
 SET QUOTED_IDENTIFIER ON
 GO
+
 
 
 /* 
@@ -66,7 +67,7 @@ Change Log
 
 */
 
-ALTER PROC [dbo].[SHK_INT_PROJECTREQUISITION_OB_PRC]
+CREATE PROC [dbo].[SHK_INT_PROJECTREQUISITION_OB_PRC]
     @TRAN_ID BIGINT   -- dbo.Estimate_PreBids.Id
 AS
 BEGIN
@@ -1217,6 +1218,7 @@ BEGIN
 
     SET NOCOUNT OFF
 END
+
 
 GO
 
