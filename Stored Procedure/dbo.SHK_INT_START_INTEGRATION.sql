@@ -1,4 +1,4 @@
-USE [PMWeb]
+USE [UAT]
 GO
 
 /****** Object:  StoredProcedure [dbo].[SHK_INT_START_INTEGRATION]    Script Date: 12/2/2026 6:41:58 AM ******/
@@ -54,11 +54,10 @@ BEGIN
 		, wrt.RecordName
 		,CASE WHEN wrt.RecordName = 'Budgets' THEN 'ALF_SAP_INT_BUDGET'
 		 WHEN wrt.RecordName = 'BudgetRequests' THEN 'ALF_SAP_INT_BUDGET_TRF'
-		 WHEN wrt.RecordName = 'PREBID' THEN 'SHK_INT_PROJECTREQUISITION_OB_PRC'
 		 WHEN wrt.RecordName = 'Commitments' THEN 'SHK_INT_PURCHASEORDER_OB_PRC'
 		 WHEN wrt.RecordName = 'CommitmentCOs' THEN 'SHK_INT_CHANGEORDER_OB_PRC'
 		 WHEN wrt.RecordName = 'ONLINECHANGEREQUESTS' THEN 'ALF_SAP_INT_RFC'
-		 WHEN wrt.RecordName = 'ProgressInvoices' THEN 'SHK_INT_POINVOICE_OB_PRC'   ---02/12/26 PO invoice (was ALF_SAP_INT_GRN, AlFuttaim)
+		 WHEN wrt.RecordName = 'ProgressInvoices' THEN 'SHK_INT_POINVOICE_OB_PRC'
 		 END 
 		,'N'
 		,GETDATE()
@@ -70,7 +69,7 @@ BEGIN
 		and wd.RecordTypeId = wrt.Id
 		and wdsa.DeliveredToStepId = wd.CurrentPendingStepId 
 		and wdsr.RoleName IN ( 'Integration User', 'Integration Admin')
-		and wrt.RecordName in ('Budgets','BudgetRequests','PREBID','Commitments','CommitmentCOs','ONLINECHANGEREQUESTS' ,'ProgressInvoices')
+		and wrt.RecordName in ('Budgets','BudgetRequests','Commitments','CommitmentCOs','ONLINECHANGEREQUESTS' ,'ProgressInvoices')
 		and not exists (select 1
 						from  xx_integration_tbl x
 						where wf_document_id = wd.Id

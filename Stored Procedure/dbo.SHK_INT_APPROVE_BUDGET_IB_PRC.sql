@@ -1,4 +1,4 @@
-USE [PMWeb]
+USE [UAT]
 GO
 
 /****** Object:  StoredProcedure [dbo].[SHK_INT_APPROVE_BUDGET_IB_PRC]    Script Date: 12/1/2026 12:09:58 PM ******/
@@ -45,7 +45,7 @@ DECLARE
 ,@hdr_record_id BIGINT = 0
 ,@URL NVARCHAR(500)
 ,@MSG VARCHAR(MAX)
-,@BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Inbound/getProjectStatus' 
+,@BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8081/SHKRIntegration/api/Inbound/getProjectStatus' 
 
 SET @ERROR_DESC=''
 SET @ERROR_STATUS=0

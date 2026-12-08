@@ -1,4 +1,4 @@
-USE [PMWeb]
+USE [UAT]
 GO
 
 /****** Object:  StoredProcedure [dbo].[SHK_INT_PURCHASEORDER_OB_PRC]    Script Date: 12/2/2026 6:35:28 AM ******/
@@ -141,7 +141,7 @@ BEGIN
     DECLARE @ErrorMessage NVARCHAR(4000);
     DECLARE @ErrorDesc NVARCHAR(4000);
 
-    DECLARE @BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Outbound/purchaseorder';
+    DECLARE @BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8081/SHKRIntegration/api/Outbound/purchaseorder';
 
     BEGIN TRY
 

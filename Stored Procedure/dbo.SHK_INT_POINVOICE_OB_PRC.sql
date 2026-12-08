@@ -1,4 +1,4 @@
-USE [PMWeb]
+USE [UAT]
 GO
 
 SET ANSI_NULLS ON
@@ -52,7 +52,7 @@ BEGIN
     DECLARE @ErrorLine INT;
     DECLARE @ErrorMessage NVARCHAR(4000);
 
-    DECLARE @BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Outbound/poinvoice';
+    DECLARE @BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8081/SHKRIntegration/api/Outbound/poinvoice';
 
     DECLARE @items TABLE (
         po_item         VARCHAR(5)     NULL,
