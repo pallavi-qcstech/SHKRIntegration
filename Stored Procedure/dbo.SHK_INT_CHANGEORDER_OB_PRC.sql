@@ -1,4 +1,4 @@
-USE [UAT]
+USE [PMWeb]
 GO
 
 /****** Object:  StoredProcedure [dbo].[SHK_INT_CHANGEORDER_OB_PRC]    Script Date: 12/2/2026 6:29:38 AM ******/
@@ -103,7 +103,7 @@ BEGIN
     DECLARE @ErrorMessage NVARCHAR(4000);
     DECLARE @ErrorDesc NVARCHAR(4000);
 
-    DECLARE @BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8081/SHKRIntegration/api/Outbound/changeorder';
+    DECLARE @BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Outbound/changeorder';
 
     BEGIN TRY
 

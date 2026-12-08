@@ -1,4 +1,4 @@
-USE [UAT]
+USE [PMWeb]
 GO
 
 /****** Object:  StoredProcedure [dbo].[SHK_INT_SODELIVERY_IB_PRC]    Script Date: 12/2/2026 6:40:13 AM ******/

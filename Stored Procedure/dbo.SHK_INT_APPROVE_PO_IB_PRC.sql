@@ -1,4 +1,4 @@
-USE [UAT]
+USE [PMWeb]
 GO
 
 /****** Object:  StoredProcedure [dbo].[SHK_INT_APPROVE_PO_IB_PRC]    Script Date: 12/1/2026 12:10:57 PM ******/
@@ -48,7 +48,7 @@ DECLARE
 ,@hdr_record_id BIGINT = 0
 ,@URL NVARCHAR(500)
 ,@MSG VARCHAR(MAX)
-,@BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8081/SHKRIntegration/api/Inbound/postatus' ---26/11/26 host Shaker.pmweb.local (was localhost), the same as the PR/PO/CO outbound procedures
+,@BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Inbound/postatus' ---26/11/26 host Shaker.pmweb.local (was localhost), the same as the PR/PO/CO outbound procedures
 ,@last_action_id BIGINT ---28/11/26 last workflow action before the Reject, to check PMWeb recorded it
 
 SET @ERROR_DESC=''

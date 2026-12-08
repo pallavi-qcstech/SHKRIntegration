@@ -4,7 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UserSecretsId>16ad3cb0-aa22-4ce7-8e00-f3e061d95956</UserSecretsId>
+    <UserSecretsId>f68e42a2-3bf9-4a3c-b379-0ee426198145</UserSecretsId>
     <DefaultItemExcludes>$(DefaultItemExcludes);publish/**;Stored Procedure/**;Tables/**;Samples/**</DefaultItemExcludes>
   </PropertyGroup>
 
