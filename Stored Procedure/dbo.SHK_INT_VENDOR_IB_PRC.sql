@@ -53,8 +53,9 @@ BEGIN
               WHERE d.VendorID = m.VendorID
                 AND ISNULL(d.PartnerType, '') = ISNULL(m.PartnerType, '')
                 AND d.CompanyCode = m.CompanyCode
+                AND ISNULL(d.hdr_record_id, -1) = ISNULL(m.hdr_record_id, -1)
                 AND d.ProcessStatus = 'N'
-              GROUP BY d.VendorID, ISNULL(d.PartnerType, ''), d.CompanyCode
+              GROUP BY d.VendorID, ISNULL(d.PartnerType, ''), d.CompanyCode, ISNULL(d.hdr_record_id, -1)
               HAVING COUNT(*) > 1
           );
 
@@ -83,18 +84,19 @@ BEGIN
             @CountryId     BIGINT,
             @NameId        BIGINT,
             @DestVendorId  BIGINT,
-            @DestVendorAddressId BIGINT;
+            @DestVendorAddressId BIGINT,
+            @RecordId BIGINT;
 
         DECLARE vendor_cursor CURSOR LOCAL FAST_FORWARD FOR
-            SELECT VendorID, VendorCode, VendorName, VendorType, Country, City, POBox, PostalCode,
+            SELECT record_id, VendorID, VendorCode, VendorName, VendorType, Country, City, POBox, PostalCode,
                    AddressLine1, AddressLine2, Street, Telephone1, Telephone2, Fax, EmailAddress, ActiveFlag, PartnerType, OperationFlag
             FROM dbo.xx_vendor_stg_tbl_ib
             WHERE ProcessStatus = 'N'
-            ORDER BY VendorID, PartnerType;
+            ORDER BY VendorID, PartnerType, record_id;
 
         OPEN vendor_cursor;
         FETCH NEXT FROM vendor_cursor INTO
-            @VendorID, @VendorCode, @VendorName, @VendorType, @Country, @City, @POBox, @PostalCode,
+            @RecordId, @VendorID, @VendorCode, @VendorName, @VendorType, @Country, @City, @POBox, @PostalCode,
             @AddressLine1, @AddressLine2, @Street, @Telephone1, @Telephone2, @Fax, @EmailAddress, @ActiveFlag, @PartnerType, @OperationFlag;
 
         WHILE @@FETCH_STATUS = 0
@@ -108,6 +110,9 @@ BEGIN
             IF ISNULL(@PartnerType, '') NOT IN ('V', 'C')
                 SELECT @ErrorStatus = 1, @ErrorDesc = @ErrorDesc + 'Unknown partner type ''' + ISNULL(@PartnerType, 'NULL') + '''. ';
 
+            IF @ActiveFlag IS NULL OR UPPER(@ActiveFlag) NOT IN ('', 'X')
+                SELECT @ErrorStatus = 1, @ErrorDesc = @ErrorDesc + 'Unknown ActiveFlag ''' + COALESCE(@ActiveFlag, 'NULL') + '''. ';
+
             IF @ErrorStatus = 0
             BEGIN
                 SET @CompanyTypeId = (SELECT TOP 1 Id FROM dbo.CompanyTypes
@@ -117,7 +122,7 @@ BEGIN
                     SELECT @ErrorStatus = 1, @ErrorDesc = @ErrorDesc + 'Company type not found in dbo.CompanyTypes for partner type ''' + @PartnerType + '''. ';
             END
 
-            SET @IsActive = CASE WHEN (@ActiveFlag = 'Y' OR @ActiveFlag IS NULL OR @ActiveFlag = '') THEN 1 ELSE 0 END;
+            SET @IsActive = CASE WHEN UPPER(@ActiveFlag) = 'X' THEN 0 ELSE 1 END;
 
             SET @DestVendorId = ISNULL((SELECT TOP 1 Id FROM dbo.Companies WHERE CompanyCode = @VendorCode), 0);
 
@@ -162,7 +167,7 @@ BEGIN
                 IF EXISTS (SELECT 1 FROM dbo.CompanyAddresses WHERE CompanyId = @DestVendorId AND AddressCode = @VendorCode)
                 BEGIN
                     UPDATE dbo.CompanyAddresses
-                    SET Address1 = @AddressLine1, Address2 = @AddressLine2, City = @City, Zip = @PostalCode,
+                    SET Address1 = @Street, Address2 = @AddressLine2, City = @City, Zip = @PostalCode,
                         CountryId = @CountryId, Phone = @Telephone1, AltPhone = @Telephone2, Fax = @Fax,
                         Email = @EmailAddress, IsActive = @IsActive
                     WHERE CompanyId = @DestVendorId AND AddressCode = @VendorCode;
@@ -174,20 +179,20 @@ BEGIN
                     INSERT INTO dbo.CompanyAddresses
                         (CompanyId, AddressCode, Address1, Address2, City, Zip, CountryId, Phone, AltPhone, Fax, Email, IsActive, IsPrimary)
                     VALUES
-                        (@DestVendorId, @VendorCode, @AddressLine1, @AddressLine2, @City, @PostalCode, @CountryId, @Telephone1, @Telephone2, @Fax, @EmailAddress, @IsActive, 1);
+                        (@DestVendorId, @VendorCode, @Street, @AddressLine2, @City, @PostalCode, @CountryId, @Telephone1, @Telephone2, @Fax, @EmailAddress, @IsActive, 1);
 
                     SET @DestVendorAddressId = SCOPE_IDENTITY();
                 END
 
                 UPDATE dbo.xx_vendor_stg_tbl_ib
                 SET ProcessStatus = 'S', ProcessError = 'Vendor processed successfully', pmwebCompanyId = @DestVendorId, LastUpdateDate = @Now
-                WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND ProcessStatus = 'N';
+                WHERE record_id = @RecordId;
             END
             ELSE
             BEGIN
                 UPDATE dbo.xx_vendor_stg_tbl_ib
                 SET ProcessStatus = 'E', ProcessError = @ErrorDesc, LastUpdateDate = @Now
-                WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND ProcessStatus = 'N';
+                WHERE record_id = @RecordId;
             END
 
             DECLARE
@@ -205,17 +210,18 @@ BEGIN
                 @AddrCountryId     BIGINT,
                 @AddrErrorStatus   INT,
                 @AddrErrorDesc     VARCHAR(MAX),
-                @DestAddressId     BIGINT;
+                @DestAddressId     BIGINT,
+                @AddrRecordId      BIGINT;
 
             DECLARE address_cursor CURSOR LOCAL FAST_FORWARD FOR
-                SELECT AddressId, AddressLine1, AddressLine2, Street, City, POBox, PostalCode, Country, ActiveFlag, OperationFlag
+                SELECT record_id, AddressId, AddressLine1, AddressLine2, Street, City, POBox, PostalCode, Country, ActiveFlag, OperationFlag
                 FROM dbo.xx_vendor_address_stg_tbl_ib
-                WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND ProcessStatus = 'N'
-                ORDER BY AddressId;
+                WHERE (hdr_record_id = @RecordId OR (hdr_record_id IS NULL AND VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, ''))) AND ProcessStatus = 'N'
+                ORDER BY AddressId, record_id;
 
             OPEN address_cursor;
             FETCH NEXT FROM address_cursor INTO
-                @AddrAddressId, @AddrLine1, @AddrLine2, @AddrStreet, @AddrCity, @AddrPOBox, @AddrPostalCode, @AddrCountry, @AddrActiveFlag, @AddrOperationFlag;
+                @AddrRecordId, @AddrAddressId, @AddrLine1, @AddrLine2, @AddrStreet, @AddrCity, @AddrPOBox, @AddrPostalCode, @AddrCountry, @AddrActiveFlag, @AddrOperationFlag;
 
             WHILE @@FETCH_STATUS = 0
             BEGIN
@@ -225,7 +231,10 @@ BEGIN
 
                 IF @ErrorStatus = 0
                 BEGIN
-                    SET @AddrIsActive = CASE WHEN (@AddrActiveFlag = 'Y' OR @AddrActiveFlag IS NULL OR @AddrActiveFlag = '') THEN 1 ELSE 0 END;
+                    SET @AddrIsActive = CASE WHEN UPPER(@AddrActiveFlag) = 'X' THEN 0 ELSE 1 END;
+
+                    IF @AddrActiveFlag IS NULL OR UPPER(@AddrActiveFlag) NOT IN ('', 'X')
+                        SELECT @AddrErrorStatus = 1, @AddrErrorDesc = @AddrErrorDesc + 'Unknown ActiveFlag ''' + COALESCE(@AddrActiveFlag, 'NULL') + '''. ';
 
                     SET @AddrCountryId = ISNULL((SELECT TOP 1 Id FROM dbo.Countries WHERE Country = @AddrCountry), -1);
                     IF @AddrCountryId = -1
@@ -238,7 +247,7 @@ BEGIN
                         IF @DestAddressId <> 0
                         BEGIN
                             UPDATE dbo.CompanyAddresses
-                            SET Address1 = @AddrLine1, Address2 = @AddrLine2, City = @AddrCity, Zip = @AddrPostalCode,
+                            SET Address1 = @AddrStreet, Address2 = @AddrLine2, City = @AddrCity, Zip = @AddrPostalCode,
                                 CountryId = @AddrCountryId, IsActive = @AddrIsActive
                             WHERE Id = @DestAddressId;
                         END
@@ -247,31 +256,31 @@ BEGIN
                             INSERT INTO dbo.CompanyAddresses
                                 (CompanyId, AddressCode, Address1, Address2, City, Zip, CountryId, IsActive, IsPrimary)
                             VALUES
-                                (@DestVendorId, CAST(@AddrAddressId AS VARCHAR(30)), @AddrLine1, @AddrLine2, @AddrCity, @AddrPostalCode, @AddrCountryId, @AddrIsActive, 0);
+                                (@DestVendorId, CAST(@AddrAddressId AS VARCHAR(30)), @AddrStreet, @AddrLine2, @AddrCity, @AddrPostalCode, @AddrCountryId, @AddrIsActive, 0);
 
                             SET @DestAddressId = SCOPE_IDENTITY();
                         END
 
                         UPDATE dbo.xx_vendor_address_stg_tbl_ib
                         SET ProcessStatus = 'S', ProcessError = 'Address processed successfully', pmwebAddressId = @DestAddressId, LastUpdateDate = @Now
-                        WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND AddressId = @AddrAddressId AND ProcessStatus = 'N';
+                        WHERE record_id = @AddrRecordId;
                     END
                     ELSE
                     BEGIN
                         UPDATE dbo.xx_vendor_address_stg_tbl_ib
                         SET ProcessStatus = 'E', ProcessError = @AddrErrorDesc, LastUpdateDate = @Now
-                        WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND AddressId = @AddrAddressId AND ProcessStatus = 'N';
+                        WHERE record_id = @AddrRecordId;
                     END
                 END
                 ELSE
                 BEGIN
                     UPDATE dbo.xx_vendor_address_stg_tbl_ib
                     SET ProcessStatus = 'E', ProcessError = 'Parent vendor failed validation. ' + @ErrorDesc, LastUpdateDate = @Now
-                    WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND AddressId = @AddrAddressId AND ProcessStatus = 'N';
+                    WHERE record_id = @AddrRecordId;
                 END
 
                 FETCH NEXT FROM address_cursor INTO
-                    @AddrAddressId, @AddrLine1, @AddrLine2, @AddrStreet, @AddrCity, @AddrPOBox, @AddrPostalCode, @AddrCountry, @AddrActiveFlag, @AddrOperationFlag;
+                    @AddrRecordId, @AddrAddressId, @AddrLine1, @AddrLine2, @AddrStreet, @AddrCity, @AddrPOBox, @AddrPostalCode, @AddrCountry, @AddrActiveFlag, @AddrOperationFlag;
             END
             CLOSE address_cursor;
             DEALLOCATE address_cursor;
@@ -289,25 +298,26 @@ BEGIN
                 @ContActiveFlag    VARCHAR(1),
                 @ContOperationFlag VARCHAR(1),
                 @ContIsActive      BIT,
-                @DestContactId     BIGINT;
+                @DestContactId     BIGINT,
+                @ContRecordId      BIGINT;
 
             DECLARE contact_cursor CURSOR LOCAL FAST_FORWARD FOR
-                SELECT ContactId, FirstName, LastName, Title, Telephone1, Telephone2, Fax, EmailAddress, ActiveFlag, OperationFlag
+                SELECT record_id, ContactId, FirstName, LastName, Title, Telephone1, Telephone2, Fax, EmailAddress, ActiveFlag, OperationFlag
                 FROM dbo.xx_vendor_contacts_stg_tbl_ib
-                WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND ProcessStatus = 'N'
-                ORDER BY ContactId;
+                WHERE (hdr_record_id = @RecordId OR (hdr_record_id IS NULL AND VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, ''))) AND ProcessStatus = 'N'
+                ORDER BY ContactId, record_id;
 
             OPEN contact_cursor;
             FETCH NEXT FROM contact_cursor INTO
-                @ContContactId, @ContFirstName, @ContLastName, @ContTitle, @ContTelephone1, @ContTelephone2, @ContFax, @ContEmail, @ContActiveFlag, @ContOperationFlag;
+                @ContRecordId, @ContContactId, @ContFirstName, @ContLastName, @ContTitle, @ContTelephone1, @ContTelephone2, @ContFax, @ContEmail, @ContActiveFlag, @ContOperationFlag;
 
             WHILE @@FETCH_STATUS = 0
             BEGIN
                 SET @DestContactId = NULL;
 
-                IF @ErrorStatus = 0 AND @DestVendorAddressId IS NOT NULL
+                IF @ErrorStatus = 0 AND @DestVendorAddressId IS NOT NULL AND @ContActiveFlag IS NOT NULL AND UPPER(@ContActiveFlag) IN ('', 'X')
                 BEGIN
-                    SET @ContIsActive = CASE WHEN (@ContActiveFlag = 'Y' OR @ContActiveFlag IS NULL OR @ContActiveFlag = '') THEN 1 ELSE 0 END;
+                    SET @ContIsActive = CASE WHEN UPPER(@ContActiveFlag) = 'X' THEN 0 ELSE 1 END;
 
                     SET @DestContactId = ISNULL((SELECT Id FROM dbo.CompanyAddressesContacts WHERE CompanyAdressId = @DestVendorAddressId AND Email = @ContEmail), 0);
 
@@ -332,20 +342,21 @@ BEGIN
 
                     UPDATE dbo.xx_vendor_contacts_stg_tbl_ib
                     SET ProcessStatus = 'S', ProcessError = 'Contact processed successfully', pmwebContactId = @DestContactId, LastUpdateDate = @Now
-                    WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND ContactId = @ContContactId AND ProcessStatus = 'N';
+                    WHERE record_id = @ContRecordId;
                 END
                 ELSE
                 BEGIN
                     UPDATE dbo.xx_vendor_contacts_stg_tbl_ib
                     SET ProcessStatus = 'E',
                         ProcessError = CASE WHEN @ErrorStatus <> 0 THEN 'Parent vendor failed validation. ' + @ErrorDesc
-                                             ELSE 'No header address available to link this contact to. ' END,
+                                             WHEN @DestVendorAddressId IS NULL THEN 'No header address available to link this contact to. '
+                                             ELSE 'Unknown ActiveFlag ''' + COALESCE(@ContActiveFlag, 'NULL') + '''. ' END,
                         LastUpdateDate = @Now
-                    WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND ContactId = @ContContactId AND ProcessStatus = 'N';
+                    WHERE record_id = @ContRecordId;
                 END
 
                 FETCH NEXT FROM contact_cursor INTO
-                    @ContContactId, @ContFirstName, @ContLastName, @ContTitle, @ContTelephone1, @ContTelephone2, @ContFax, @ContEmail, @ContActiveFlag, @ContOperationFlag;
+                    @ContRecordId, @ContContactId, @ContFirstName, @ContLastName, @ContTitle, @ContTelephone1, @ContTelephone2, @ContFax, @ContEmail, @ContActiveFlag, @ContOperationFlag;
             END
             CLOSE contact_cursor;
             DEALLOCATE contact_cursor;
@@ -353,30 +364,31 @@ BEGIN
             DECLARE
                 @MapCompanyCode   VARCHAR(30),
                 @MapActiveFlag    VARCHAR(1),
-                @MapOperationFlag VARCHAR(1);
+                @MapOperationFlag VARCHAR(1),
+                @MapRecordId      BIGINT;
 
             DECLARE company_cursor CURSOR LOCAL FAST_FORWARD FOR
-                SELECT CompanyCode, ActiveFlag, OperationFlag
+                SELECT record_id, CompanyCode, ActiveFlag, OperationFlag
                 FROM dbo.xx_vendor_company_map_stg_tbl_ib
-                WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND ProcessStatus = 'N'
-                ORDER BY CompanyCode, ActiveFlag;
+                WHERE (hdr_record_id = @RecordId OR (hdr_record_id IS NULL AND VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, ''))) AND ProcessStatus = 'N'
+                ORDER BY CompanyCode, ActiveFlag, record_id;
 
             OPEN company_cursor;
-            FETCH NEXT FROM company_cursor INTO @MapCompanyCode, @MapActiveFlag, @MapOperationFlag;
+            FETCH NEXT FROM company_cursor INTO @MapRecordId, @MapCompanyCode, @MapActiveFlag, @MapOperationFlag;
 
             WHILE @@FETCH_STATUS = 0
             BEGIN
                 UPDATE dbo.xx_vendor_company_map_stg_tbl_ib
                 SET ProcessStatus = 'S', ProcessError = 'Staged only - no PMWeb destination table defined yet.', LastUpdateDate = @Now
-                WHERE VendorID = @VendorID AND ISNULL(PartnerType, '') = ISNULL(@PartnerType, '') AND CompanyCode = @MapCompanyCode AND ProcessStatus = 'N';
+                WHERE record_id = @MapRecordId;
 
-                FETCH NEXT FROM company_cursor INTO @MapCompanyCode, @MapActiveFlag, @MapOperationFlag;
+                FETCH NEXT FROM company_cursor INTO @MapRecordId, @MapCompanyCode, @MapActiveFlag, @MapOperationFlag;
             END
             CLOSE company_cursor;
             DEALLOCATE company_cursor;
 
             FETCH NEXT FROM vendor_cursor INTO
-                @VendorID, @VendorCode, @VendorName, @VendorType, @Country, @City, @POBox, @PostalCode,
+                @RecordId, @VendorID, @VendorCode, @VendorName, @VendorType, @Country, @City, @POBox, @PostalCode,
                 @AddressLine1, @AddressLine2, @Street, @Telephone1, @Telephone2, @Fax, @EmailAddress, @ActiveFlag, @PartnerType, @OperationFlag;
         END
 

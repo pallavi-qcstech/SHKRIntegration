@@ -157,6 +157,7 @@ public sealed class ShkrVendorService(
 
         var errors = new List<string>();
         var processed = 0;
+        var unchanged = 0;
 
         foreach (var detail in vendors)
         {
@@ -171,7 +172,11 @@ public sealed class ShkrVendorService(
 
             try
             {
-                await SaveVendor(numericVendorId, detail, cancellationToken);
+                if (!await SaveVendor(numericVendorId, detail, cancellationToken))
+                {
+                    unchanged++;
+                }
+
                 processed++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -182,8 +187,8 @@ public sealed class ShkrVendorService(
         }
 
         logger.LogInformation(
-            "Vendor staging completed: {Fetched} fetched, {Processed} processed, {Failed} failed.",
-            vendors.Count, processed, errors.Count);
+            "Vendor staging completed: {Fetched} fetched, {Processed} processed ({Unchanged} unchanged, not staged again), {Failed} failed.",
+            vendors.Count, processed, unchanged, errors.Count);
 
         if (runRecordRange is { } range)
         {
@@ -338,7 +343,7 @@ public sealed class ShkrVendorService(
         return envelope.D;
     }
 
-    public async Task SaveVendor(long vendorId, VendorDetail detail, CancellationToken cancellationToken = default)
+    public async Task<bool> SaveVendor(long vendorId, VendorDetail detail, CancellationToken cancellationToken = default)
     {
         var now = DateTime.Now;
         var partnerType = detail.PartnerType ?? string.Empty;
@@ -349,7 +354,9 @@ public sealed class ShkrVendorService(
 
         try
         {
-            await SaveVendorDetails(connection, transaction, vendorId, partnerType, [detail], now, cancellationToken);
+            var previousVersion = await GetLatestVersion(connection, transaction, vendorId, partnerType, cancellationToken);
+
+            var recordId = await InsertVendorDetails(connection, transaction, vendorId, partnerType, detail, now, cancellationToken);
             var addresses = detail.VendorAddressSet.Results
                 .OrderBy(a => NumericKey(a.AddressId))
                 .ThenBy(a => a.AddressId, StringComparer.Ordinal)
@@ -363,11 +370,21 @@ public sealed class ShkrVendorService(
                 .ThenBy(c => c.ActiveFlag, StringComparer.Ordinal)
                 .ToList();
 
-            await SaveVendorAddresses(connection, transaction, vendorId, partnerType, addresses, now, cancellationToken);
-            await SaveVendorContacts(connection, transaction, vendorId, partnerType, contacts, now, cancellationToken);
-            await SaveVendorCompanies(connection, transaction, vendorId, partnerType, companies, now, cancellationToken);
+            await InsertVendorAddresses(connection, transaction, recordId, vendorId, partnerType, addresses, now, cancellationToken);
+            await InsertVendorContacts(connection, transaction, recordId, vendorId, partnerType, contacts, now, cancellationToken);
+            await InsertVendorCompanies(connection, transaction, recordId, vendorId, partnerType, companies, now, cancellationToken);
+
+            var unchanged = previousVersion is { } previous
+                && previous.ProcessStatus != "E"
+                && await IsSameVersion(connection, transaction, previous.RecordId, recordId, cancellationToken);
+
+            if (unchanged)
+            {
+                await DeleteVersion(connection, transaction, recordId, cancellationToken);
+            }
 
             await transaction.CommitAsync(cancellationToken);
+            return !unchanged;
         }
         catch
         {
@@ -376,85 +393,78 @@ public sealed class ShkrVendorService(
         }
     }
 
-    private static async Task SaveVendorDetails(
-        SqlConnection connection, SqlTransaction transaction, long vendorId, string partnerType,
-        IReadOnlyList<VendorDetail> details, DateTime now, CancellationToken cancellationToken)
+    private static async Task<(long RecordId, string ProcessStatus)?> GetLatestVersion(
+        SqlConnection connection, SqlTransaction transaction, long vendorId, string partnerType, CancellationToken cancellationToken)
     {
-        const string existsSql = "SELECT COUNT(1) FROM dbo.xx_vendor_stg_tbl_ib WHERE VendorID = @VendorID AND PartnerType = @PartnerType";
-
-        const string updateSql = """
-            UPDATE dbo.xx_vendor_stg_tbl_ib
-            SET VendorCode = @VendorCode, VendorName = @VendorName, VendorType = @VendorType, Country = @Country,
-                City = @City, POBox = @POBox, PostalCode = @PostalCode, AddressLine1 = @AddressLine1,
-                AddressLine2 = @AddressLine2, Street = @Street, Telephone1 = @Telephone1, Telephone2 = @Telephone2,
-                Fax = @Fax, EmailAddress = @EmailAddress, ActiveFlag = @ActiveFlag,
-                OperationFlag = @OperationFlag, ProcessStatus = @ProcessStatus, ProcessError = NULL,
-                LastUpdateDate = @LastUpdateDate
+        const string sql = """
+            SELECT TOP 1 record_id, ProcessStatus
+            FROM dbo.xx_vendor_stg_tbl_ib WITH (UPDLOCK, HOLDLOCK)
             WHERE VendorID = @VendorID AND PartnerType = @PartnerType
+            ORDER BY record_id DESC
             """;
 
+        await using var command = new SqlCommand(sql, connection, transaction);
+        command.Parameters.AddWithValue("@VendorID", vendorId);
+        command.Parameters.AddWithValue("@PartnerType", partnerType);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return (reader.GetInt64(0), reader.GetString(1));
+    }
+
+    private static async Task<long> InsertVendorDetails(
+        SqlConnection connection, SqlTransaction transaction, long vendorId, string partnerType,
+        VendorDetail detail, DateTime now, CancellationToken cancellationToken)
+    {
         const string insertSql = """
             INSERT INTO dbo.xx_vendor_stg_tbl_ib
                 (VendorID, PartnerType, VendorCode, VendorName, VendorType, Country, City, POBox, PostalCode,
                  AddressLine1, AddressLine2, Street, Telephone1, Telephone2, Fax, EmailAddress, ActiveFlag,
                  OperationFlag, ProcessStatus, CreatedDate, LastUpdateDate)
+            OUTPUT INSERTED.record_id
             VALUES
                 (@VendorID, @PartnerType, @VendorCode, @VendorName, @VendorType, @Country, @City, @POBox, @PostalCode,
                  @AddressLine1, @AddressLine2, @Street, @Telephone1, @Telephone2, @Fax, @EmailAddress, @ActiveFlag,
                  @OperationFlag, @ProcessStatus, @CreatedDate, @LastUpdateDate)
             """;
 
-        foreach (var detail in details)
-        {
-            var exists = await RowExists(connection, transaction, existsSql, cancellationToken,
-                ("@VendorID", vendorId), ("@PartnerType", partnerType));
+        await using var command = new SqlCommand(insertSql, connection, transaction);
+        command.Parameters.AddWithValue("@VendorID", vendorId);
+        command.Parameters.AddWithValue("@PartnerType", partnerType);
+        command.Parameters.AddWithValue("@VendorCode", detail.VendorCode);
+        command.Parameters.AddWithValue("@VendorName", detail.VendorName);
+        command.Parameters.AddWithValue("@VendorType", detail.VendorType);
+        command.Parameters.AddWithValue("@Country", detail.Country);
+        command.Parameters.AddWithValue("@City", detail.City);
+        command.Parameters.AddWithValue("@POBox", detail.PoBox);
+        command.Parameters.AddWithValue("@PostalCode", detail.PostalCode);
+        command.Parameters.AddWithValue("@AddressLine1", detail.AddressLine1);
+        command.Parameters.AddWithValue("@AddressLine2", detail.AddressLine2);
+        command.Parameters.AddWithValue("@Street", detail.Street);
+        command.Parameters.AddWithValue("@Telephone1", detail.Telephone1);
+        command.Parameters.AddWithValue("@Telephone2", detail.Telephone2);
+        command.Parameters.AddWithValue("@Fax", detail.Fax);
+        command.Parameters.AddWithValue("@EmailAddress", detail.EmailAddress);
+        command.Parameters.AddWithValue("@ActiveFlag", detail.ActiveFlag);
+        AddTrackingParameters(command, now);
 
-            await using var command = new SqlCommand(exists ? updateSql : insertSql, connection, transaction);
-            command.Parameters.AddWithValue("@VendorID", vendorId);
-            command.Parameters.AddWithValue("@PartnerType", partnerType);
-            command.Parameters.AddWithValue("@VendorCode", detail.VendorCode);
-            command.Parameters.AddWithValue("@VendorName", detail.VendorName);
-            command.Parameters.AddWithValue("@VendorType", detail.VendorType);
-            command.Parameters.AddWithValue("@Country", detail.Country);
-            command.Parameters.AddWithValue("@City", detail.City);
-            command.Parameters.AddWithValue("@POBox", detail.PoBox);
-            command.Parameters.AddWithValue("@PostalCode", detail.PostalCode);
-            command.Parameters.AddWithValue("@AddressLine1", detail.AddressLine1);
-            command.Parameters.AddWithValue("@AddressLine2", detail.AddressLine2);
-            command.Parameters.AddWithValue("@Street", detail.Street);
-            command.Parameters.AddWithValue("@Telephone1", detail.Telephone1);
-            command.Parameters.AddWithValue("@Telephone2", detail.Telephone2);
-            command.Parameters.AddWithValue("@Fax", detail.Fax);
-            command.Parameters.AddWithValue("@EmailAddress", detail.EmailAddress);
-            command.Parameters.AddWithValue("@ActiveFlag", detail.ActiveFlag);
-            AddTrackingParameters(command, now);
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
-    private async Task SaveVendorAddresses(
-        SqlConnection connection, SqlTransaction transaction, long vendorId, string partnerType,
+    private async Task InsertVendorAddresses(
+        SqlConnection connection, SqlTransaction transaction, long recordId, long vendorId, string partnerType,
         IReadOnlyList<VendorAddress> addresses, DateTime now, CancellationToken cancellationToken)
     {
-        const string existsSql = """
-            SELECT COUNT(1) FROM dbo.xx_vendor_address_stg_tbl_ib WHERE VendorID = @VendorID AND PartnerType = @PartnerType AND AddressId = @AddressId
-            """;
-
-        const string updateSql = """
-            UPDATE dbo.xx_vendor_address_stg_tbl_ib
-            SET AddressLine1 = @AddressLine1, AddressLine2 = @AddressLine2, Street = @Street, City = @City,
-                POBox = @POBox, PostalCode = @PostalCode, Country = @Country, ActiveFlag = @ActiveFlag,
-                OperationFlag = @OperationFlag, ProcessStatus = @ProcessStatus, ProcessError = NULL,
-                LastUpdateDate = @LastUpdateDate
-            WHERE VendorID = @VendorID AND PartnerType = @PartnerType AND AddressId = @AddressId
-            """;
-
         const string insertSql = """
             INSERT INTO dbo.xx_vendor_address_stg_tbl_ib
-                (VendorID, PartnerType, AddressId, AddressLine1, AddressLine2, Street, City, POBox, PostalCode, Country, ActiveFlag,
+                (hdr_record_id, VendorID, PartnerType, AddressId, AddressLine1, AddressLine2, Street, City, POBox, PostalCode, Country, ActiveFlag,
                  OperationFlag, ProcessStatus, CreatedDate, LastUpdateDate)
             VALUES
-                (@VendorID, @PartnerType, @AddressId, @AddressLine1, @AddressLine2, @Street, @City, @POBox, @PostalCode, @Country, @ActiveFlag,
+                (@HdrRecordId, @VendorID, @PartnerType, @AddressId, @AddressLine1, @AddressLine2, @Street, @City, @POBox, @PostalCode, @Country, @ActiveFlag,
                  @OperationFlag, @ProcessStatus, @CreatedDate, @LastUpdateDate)
             """;
 
@@ -468,10 +478,8 @@ public sealed class ShkrVendorService(
                 continue;
             }
 
-            var exists = await RowExists(connection, transaction, existsSql, cancellationToken,
-                ("@VendorID", vendorId), ("@PartnerType", partnerType), ("@AddressId", addressId));
-
-            await using var command = new SqlCommand(exists ? updateSql : insertSql, connection, transaction);
+            await using var command = new SqlCommand(insertSql, connection, transaction);
+            command.Parameters.AddWithValue("@HdrRecordId", recordId);
             command.Parameters.AddWithValue("@VendorID", vendorId);
             command.Parameters.AddWithValue("@PartnerType", partnerType);
             command.Parameters.AddWithValue("@AddressId", addressId);
@@ -488,29 +496,16 @@ public sealed class ShkrVendorService(
         }
     }
 
-    private async Task SaveVendorContacts(
-        SqlConnection connection, SqlTransaction transaction, long vendorId, string partnerType,
+    private async Task InsertVendorContacts(
+        SqlConnection connection, SqlTransaction transaction, long recordId, long vendorId, string partnerType,
         IReadOnlyList<VendorContact> contacts, DateTime now, CancellationToken cancellationToken)
     {
-        const string existsSql = """
-            SELECT COUNT(1) FROM dbo.xx_vendor_contacts_stg_tbl_ib WHERE VendorID = @VendorID AND PartnerType = @PartnerType AND ContactId = @ContactId
-            """;
-
-        const string updateSql = """
-            UPDATE dbo.xx_vendor_contacts_stg_tbl_ib
-            SET FirstName = @FirstName, LastName = @LastName, Title = @Title, Telephone1 = @Telephone1,
-                Telephone2 = @Telephone2, Fax = @Fax, EmailAddress = @EmailAddress, ActiveFlag = @ActiveFlag,
-                OperationFlag = @OperationFlag, ProcessStatus = @ProcessStatus, ProcessError = NULL,
-                LastUpdateDate = @LastUpdateDate
-            WHERE VendorID = @VendorID AND PartnerType = @PartnerType AND ContactId = @ContactId
-            """;
-
         const string insertSql = """
             INSERT INTO dbo.xx_vendor_contacts_stg_tbl_ib
-                (VendorID, PartnerType, ContactId, FirstName, LastName, Title, Telephone1, Telephone2, Fax, EmailAddress, ActiveFlag,
+                (hdr_record_id, VendorID, PartnerType, ContactId, FirstName, LastName, Title, Telephone1, Telephone2, Fax, EmailAddress, ActiveFlag,
                  OperationFlag, ProcessStatus, CreatedDate, LastUpdateDate)
             VALUES
-                (@VendorID, @PartnerType, @ContactId, @FirstName, @LastName, @Title, @Telephone1, @Telephone2, @Fax, @EmailAddress, @ActiveFlag,
+                (@HdrRecordId, @VendorID, @PartnerType, @ContactId, @FirstName, @LastName, @Title, @Telephone1, @Telephone2, @Fax, @EmailAddress, @ActiveFlag,
                  @OperationFlag, @ProcessStatus, @CreatedDate, @LastUpdateDate)
             """;
 
@@ -524,10 +519,8 @@ public sealed class ShkrVendorService(
                 continue;
             }
 
-            var exists = await RowExists(connection, transaction, existsSql, cancellationToken,
-                ("@VendorID", vendorId), ("@PartnerType", partnerType), ("@ContactId", contactId));
-
-            await using var command = new SqlCommand(exists ? updateSql : insertSql, connection, transaction);
+            await using var command = new SqlCommand(insertSql, connection, transaction);
+            command.Parameters.AddWithValue("@HdrRecordId", recordId);
             command.Parameters.AddWithValue("@VendorID", vendorId);
             command.Parameters.AddWithValue("@PartnerType", partnerType);
             command.Parameters.AddWithValue("@ContactId", contactId);
@@ -544,38 +537,23 @@ public sealed class ShkrVendorService(
         }
     }
 
-    private static async Task SaveVendorCompanies(
-        SqlConnection connection, SqlTransaction transaction, long vendorId, string partnerType,
+    private static async Task InsertVendorCompanies(
+        SqlConnection connection, SqlTransaction transaction, long recordId, long vendorId, string partnerType,
         IReadOnlyList<VendorCompany> companies, DateTime now, CancellationToken cancellationToken)
     {
-        const string existsSql = """
-            SELECT COUNT(1) FROM dbo.xx_vendor_company_map_stg_tbl_ib
-            WHERE VendorID = @VendorID AND PartnerType = @PartnerType AND CompanyCode = @CompanyCode AND ActiveFlag = @ActiveFlag
-            """;
-
-        const string updateSql = """
-            UPDATE dbo.xx_vendor_company_map_stg_tbl_ib
-            SET PaymentTerms = @PaymentTerms,
-                OperationFlag = @OperationFlag, ProcessStatus = @ProcessStatus, ProcessError = NULL,
-                LastUpdateDate = @LastUpdateDate
-            WHERE VendorID = @VendorID AND PartnerType = @PartnerType AND CompanyCode = @CompanyCode AND ActiveFlag = @ActiveFlag
-            """;
-
         const string insertSql = """
             INSERT INTO dbo.xx_vendor_company_map_stg_tbl_ib
-                (VendorID, PartnerType, CompanyCode, ActiveFlag, PaymentTerms,
+                (hdr_record_id, VendorID, PartnerType, CompanyCode, ActiveFlag, PaymentTerms,
                  OperationFlag, ProcessStatus, CreatedDate, LastUpdateDate)
             VALUES
-                (@VendorID, @PartnerType, @CompanyCode, @ActiveFlag, @PaymentTerms,
+                (@HdrRecordId, @VendorID, @PartnerType, @CompanyCode, @ActiveFlag, @PaymentTerms,
                  @OperationFlag, @ProcessStatus, @CreatedDate, @LastUpdateDate)
             """;
 
         foreach (var company in companies)
         {
-            var exists = await RowExists(connection, transaction, existsSql, cancellationToken,
-                ("@VendorID", vendorId), ("@PartnerType", partnerType), ("@CompanyCode", company.CompanyCode), ("@ActiveFlag", company.ActiveFlag));
-
-            await using var command = new SqlCommand(exists ? updateSql : insertSql, connection, transaction);
+            await using var command = new SqlCommand(insertSql, connection, transaction);
+            command.Parameters.AddWithValue("@HdrRecordId", recordId);
             command.Parameters.AddWithValue("@VendorID", vendorId);
             command.Parameters.AddWithValue("@PartnerType", partnerType);
             command.Parameters.AddWithValue("@CompanyCode", company.CompanyCode);
@@ -584,6 +562,68 @@ public sealed class ShkrVendorService(
             AddTrackingParameters(command, now);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    private const string Bin2 = " COLLATE Latin1_General_BIN2";
+
+    private const string HeaderCompareColumns =
+        "VendorCode" + Bin2 + ", VendorName" + Bin2 + ", VendorType" + Bin2 + ", Country" + Bin2 + ", City" + Bin2 +
+        ", POBox" + Bin2 + ", PostalCode" + Bin2 + ", AddressLine1" + Bin2 + ", AddressLine2" + Bin2 + ", Street" + Bin2 +
+        ", Telephone1" + Bin2 + ", Telephone2" + Bin2 + ", Fax" + Bin2 + ", EmailAddress" + Bin2 + ", ActiveFlag" + Bin2;
+
+    private const string AddressCompareColumns =
+        "AddressId, AddressLine1" + Bin2 + ", AddressLine2" + Bin2 + ", Street" + Bin2 + ", City" + Bin2 +
+        ", POBox" + Bin2 + ", PostalCode" + Bin2 + ", Country" + Bin2 + ", ActiveFlag" + Bin2;
+
+    private const string ContactCompareColumns =
+        "ContactId, FirstName" + Bin2 + ", LastName" + Bin2 + ", Title" + Bin2 + ", Telephone1" + Bin2 +
+        ", Telephone2" + Bin2 + ", Fax" + Bin2 + ", EmailAddress" + Bin2 + ", ActiveFlag" + Bin2;
+
+    private const string CompanyCompareColumns =
+        "CompanyCode" + Bin2 + ", ActiveFlag" + Bin2 + ", PaymentTerms" + Bin2;
+
+    private static string ChildDiffers(string table, string columns) =>
+        $"""
+         OR EXISTS (SELECT {columns} FROM dbo.{table} WHERE hdr_record_id = @NewRecordId
+                    EXCEPT SELECT {columns} FROM dbo.{table} WHERE hdr_record_id = @PreviousRecordId)
+         OR EXISTS (SELECT {columns} FROM dbo.{table} WHERE hdr_record_id = @PreviousRecordId
+                    EXCEPT SELECT {columns} FROM dbo.{table} WHERE hdr_record_id = @NewRecordId)
+         """;
+
+    private static readonly string SameVersionSql =
+        $"""
+         SELECT CASE WHEN
+             EXISTS (SELECT {HeaderCompareColumns} FROM dbo.xx_vendor_stg_tbl_ib WHERE record_id = @NewRecordId
+                     EXCEPT SELECT {HeaderCompareColumns} FROM dbo.xx_vendor_stg_tbl_ib WHERE record_id = @PreviousRecordId)
+         {ChildDiffers("xx_vendor_address_stg_tbl_ib", AddressCompareColumns)}
+         {ChildDiffers("xx_vendor_contacts_stg_tbl_ib", ContactCompareColumns)}
+         {ChildDiffers("xx_vendor_company_map_stg_tbl_ib", CompanyCompareColumns)}
+         THEN 0 ELSE 1 END
+         """;
+
+    private static async Task<bool> IsSameVersion(
+        SqlConnection connection, SqlTransaction transaction, long previousRecordId, long newRecordId, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(SameVersionSql, connection, transaction);
+        command.Parameters.AddWithValue("@PreviousRecordId", previousRecordId);
+        command.Parameters.AddWithValue("@NewRecordId", newRecordId);
+
+        return (int)(await command.ExecuteScalarAsync(cancellationToken))! == 1;
+    }
+
+    private static async Task DeleteVersion(
+        SqlConnection connection, SqlTransaction transaction, long recordId, CancellationToken cancellationToken)
+    {
+        const string sql = """
+            DELETE FROM dbo.xx_vendor_address_stg_tbl_ib WHERE hdr_record_id = @RecordId;
+            DELETE FROM dbo.xx_vendor_contacts_stg_tbl_ib WHERE hdr_record_id = @RecordId;
+            DELETE FROM dbo.xx_vendor_company_map_stg_tbl_ib WHERE hdr_record_id = @RecordId;
+            DELETE FROM dbo.xx_vendor_stg_tbl_ib WHERE record_id = @RecordId;
+            """;
+
+        await using var command = new SqlCommand(sql, connection, transaction);
+        command.Parameters.AddWithValue("@RecordId", recordId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static long NumericKey(string? value) =>
@@ -595,19 +635,5 @@ public sealed class ShkrVendorService(
         command.Parameters.AddWithValue("@ProcessStatus", "N");
         command.Parameters.AddWithValue("@CreatedDate", now);
         command.Parameters.AddWithValue("@LastUpdateDate", now);
-    }
-
-    private static async Task<bool> RowExists(
-        SqlConnection connection, SqlTransaction transaction, string existsSql, CancellationToken cancellationToken,
-        params (string Name, object Value)[] keyParameters)
-    {
-        await using var command = new SqlCommand(existsSql, connection, transaction);
-        foreach (var (name, value) in keyParameters)
-        {
-            command.Parameters.AddWithValue(name, value);
-        }
-
-        var count = (int)(await command.ExecuteScalarAsync(cancellationToken))!;
-        return count > 0;
     }
 }
