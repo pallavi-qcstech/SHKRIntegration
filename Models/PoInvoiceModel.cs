@@ -15,8 +15,8 @@ public sealed class PoInvoiceLine
     public long HdrRecordId { get; set; }
     public string? PoItem { get; set; }
     public string? ShortText { get; set; }
-    public string? ExtLine { get; set; }
-    public decimal? Quantity { get; set; }
+    public string? LineShortText { get; set; }
+    public decimal? GrPrice { get; set; }
     public DateTime? PostDate { get; set; }
     public DateTime? DocDate { get; set; }
     public DateTime? RefDate { get; set; }
@@ -50,9 +50,7 @@ public sealed class CreateServiceEntrySheetRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AutoInvoice { get; set; }
 
-    [JsonPropertyName("TestRun")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? TestRun { get; set; }
+    [JsonPropertyName("TestRun")] public string TestRun { get; set; } = string.Empty;
 
     [JsonPropertyName("PostDate")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -98,17 +96,18 @@ public sealed class CreateServiceEntrySheetRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FinEntry { get; set; }
 
-    [JsonPropertyName("ESSRVSet")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<ServiceEntryLineItem>? EsSrvSet { get; set; }
+    [JsonPropertyName("ESSRVSet")] public List<ServiceEntryLineItem> EsSrvSet { get; set; } = [];
 
     [JsonPropertyName("ESRETURNSet")] public List<object> EsReturnSet { get; set; } = [];
 }
 
 public sealed class ServiceEntryLineItem
 {
-    [JsonPropertyName("ExtLine")] public string ExtLine { get; set; } = string.Empty;
-    [JsonPropertyName("Quantity")] public string Quantity { get; set; } = string.Empty;
+    [JsonPropertyName("ShortText")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ShortText { get; set; }
+
+    [JsonPropertyName("GrPrice")] public string GrPrice { get; set; } = string.Empty;
 }
 
 public sealed class CreateServiceEntrySheetResponseBody
