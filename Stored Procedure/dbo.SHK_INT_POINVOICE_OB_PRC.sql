@@ -39,8 +39,6 @@ BEGIN
     DECLARE @w_list VARCHAR(MAX);
     DECLARE @done_msg VARCHAR(MAX);
 
-    DECLARE @SRV_EXT_LINE VARCHAR(10) = '0000000010';
-
     DECLARE @txn_type VARCHAR(30) = 'ProgressInvoices';
     DECLARE @DocumentId BIGINT;
     DECLARE @CurrStepId BIGINT;
@@ -55,15 +53,14 @@ BEGIN
     DECLARE @BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Outbound/poinvoice';
 
     DECLARE @items TABLE (
+        pi_line_id      BIGINT         NOT NULL,
         po_item         VARCHAR(5)     NULL,
         src             VARCHAR(5)     NULL,
         detail_id       BIGINT         NULL,
         co_detail_id    BIGINT         NULL,
         amount          DECIMAL(19, 5) NULL,
-        unit_price      DECIMAL(19, 2) NULL,
-        is_whole        BIT            NULL,
-        quantity        DECIMAL(13, 3) NULL,
-        pi_line_ids     VARCHAR(500)   NULL,
+        gr_price        DECIMAL(19, 2) NULL,
+        line_text       NVARCHAR(40)   NULL,
         already_posted  BIT            NULL
     );
 
@@ -154,10 +151,7 @@ BEGIN
                 cod.Id AS co_detail_id,
                 CASE WHEN cd.Id IS NOT NULL THEN NULLIF(LTRIM(RTRIM(cd.Field10)), '')
                      ELSE COALESCE(NULLIF(LTRIM(RTRIM(ref.po_item)), ''), NULLIF(LTRIM(RTRIM(cdo.Field10)), '')) END AS po_item,
-                CASE WHEN cd.Id IS NOT NULL THEN ROUND(cd.UnitCost, 2)
-                     WHEN cdo.Id IS NOT NULL THEN ROUND(cdo.UnitCost, 2)
-                     ELSE ROUND(cod.UnitCostApproved, 2) END AS unit_price,
-                CASE WHEN d.CurrentInvoice >= COALESCE(cd.ExtCost, cod.ExtCost) THEN 1 ELSE 0 END AS line_whole
+                NULLIF(RTRIM(LEFT(LTRIM(RTRIM(ISNULL(d.Description, ''))), 40)), '') AS line_text
             FROM dbo.CostManagement_ProgressInvoiceDetails d
             LEFT JOIN dbo.CostManagement_CommitmentDetails cd
                    ON cd.Id = NULLIF(d.CommitmentDetailId, 0) AND cd.CommitmentId = @commitment_id
@@ -179,23 +173,18 @@ BEGIN
               AND ISNULL(cd.DocumentAdjustmentId, 0) = 0
               AND ISNULL(cod.DocumentAdjustmentId, 0) = 0
         )
-        INSERT INTO @items (po_item, src, detail_id, co_detail_id, amount, unit_price, is_whole, quantity, pi_line_ids, already_posted)
+        INSERT INTO @items (pi_line_id, po_item, src, detail_id, co_detail_id, amount, gr_price, line_text, already_posted)
         SELECT
+            s.pi_line_id,
             s.po_item,
-            CASE WHEN MIN(s.src) <> MAX(s.src) THEN 'PO+CO' ELSE MIN(s.src) END,
-            MIN(s.detail_id),
-            MIN(s.co_detail_id),
-            SUM(s.amount),
-            MIN(s.unit_price),
-            CASE WHEN MIN(s.line_whole) = 1 THEN 1 ELSE 0 END,
-            CASE WHEN MIN(s.line_whole) = 1 THEN NULL
-                 WHEN MIN(s.unit_price) > 0 THEN ROUND(SUM(s.amount) / MIN(s.unit_price), 3) END,
-            STUFF((SELECT ',' + CAST(s2.pi_line_id AS VARCHAR(20)) FROM src s2
-                   WHERE ISNULL(s2.po_item, '?') = ISNULL(s.po_item, '?')
-                   ORDER BY s2.pi_line_id FOR XML PATH('')), 1, 1, ''),
+            s.src,
+            s.detail_id,
+            s.co_detail_id,
+            s.amount,
+            ROUND(s.amount, 2),
+            s.line_text,
             0
-        FROM src s
-        GROUP BY s.po_item;
+        FROM src s;
 
         SELECT @items_total = COUNT(*) FROM @items;
 
@@ -210,20 +199,19 @@ BEGIN
         SET @bad_lines = STUFF((
             SELECT @NL + x.Msg
             FROM (
-                SELECT 1 AS Ord, 'SAP PO item not found for Progress Invoice line(s) ' + i.pi_line_ids
+                SELECT 1 AS Ord, i.pi_line_id, 'SAP PO item not found for Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
                      + ' - the Commitment line has no PO item (Field10) or the Change Order line is not in xx_sap_po_line_ref_tbl.' AS Msg
                 FROM @items i WHERE i.po_item IS NULL
                 UNION ALL
-                SELECT 2, 'PO item ' + i.po_item + ': a credit (negative amount) cannot be sent as a service entry sheet.'
+                SELECT 2, i.pi_line_id, 'PO item ' + i.po_item + ', Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
+                     + ': a credit (negative amount) cannot be sent as a service entry sheet.'
                 FROM @items i WHERE i.po_item IS NOT NULL AND i.amount < 0
                 UNION ALL
-                SELECT 3, 'PO item ' + i.po_item + ': unit cost must be above 0 to work out the quantity of a part invoice.'
-                FROM @items i WHERE i.po_item IS NOT NULL AND i.amount > 0 AND i.is_whole = 0 AND ISNULL(i.unit_price, 0) <= 0
-                UNION ALL
-                SELECT 4, 'PO item ' + i.po_item + ': the invoiced amount gives a quantity of 0 (rounded to 3 decimals).'
-                FROM @items i WHERE i.po_item IS NOT NULL AND i.amount > 0 AND i.is_whole = 0 AND ISNULL(i.unit_price, 0) > 0 AND ISNULL(i.quantity, 0) <= 0
+                SELECT 3, i.pi_line_id, 'PO item ' + i.po_item + ', Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
+                     + ': the invoiced amount is 0.00 after rounding to 2 decimals.'
+                FROM @items i WHERE i.po_item IS NOT NULL AND i.amount > 0 AND ISNULL(i.gr_price, 0) <= 0
             ) x
-            ORDER BY x.Ord
+            ORDER BY x.Ord, x.pi_line_id
             FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
 
         IF @bad_lines IS NOT NULL
@@ -265,7 +253,7 @@ BEGIN
         SET @hdr_record_id = SCOPE_IDENTITY();
 
         INSERT INTO dbo.xx_poinvoice_line_stg_tbl_ob
-            (hdr_record_id, commitment_detail_id, po_item, short_text, ext_line, quantity,
+            (hdr_record_id, commitment_detail_id, po_item, short_text, line_short_text, gr_price, ext_line, quantity,
              post_date, doc_date, ref_date, begdate, enddate, ext_number, ref_doc_no,
              acceptance, auto_invoice, fin_entry, location, person_int, person_ext,
              process_status, creation_date, last_update_date,
@@ -275,8 +263,10 @@ BEGIN
             i.detail_id,
             i.po_item,
             @pi_text,
-            CASE WHEN i.is_whole = 0 THEN @SRV_EXT_LINE END,
-            CASE WHEN i.is_whole = 0 THEN i.quantity END,
+            i.line_text,
+            i.gr_price,
+            NULL,
+            NULL,
             NULL, @pi_date, NULL, NULL, NULL,
             CASE WHEN @pi_number IS NOT NULL THEN CAST(@pi_number AS VARCHAR(16)) END,
             NULL,
@@ -285,10 +275,10 @@ BEGIN
             i.src,
             CAST(i.co_detail_id AS NVARCHAR(150)),
             CAST(i.amount AS NVARCHAR(150)),
-            LEFT(i.pi_line_ids, 150)
+            CAST(i.pi_line_id AS NVARCHAR(150))
         FROM @items i
         WHERE i.already_posted = 0
-        ORDER BY i.po_item;
+        ORDER BY i.po_item, i.pi_line_id;
 
         SELECT @URL = CONCAT(@BASE_URL, '?recordId=', @hdr_record_id);
 
@@ -316,19 +306,26 @@ BEGIN
                                ELSE 'PO invoice API call did not return a result. Raw API response: ' + ISNULL(@MSG, '(empty)') END;
 
         SET @ERROR_DESC = @ERROR_DESC + ISNULL(@NL + STUFF((
-            SELECT @NL + 'PO item ' + l.po_item + ' [' + l.process_status + ']: ' + ISNULL(l.error_msg, '')
-            FROM dbo.xx_poinvoice_line_stg_tbl_ob l
-            WHERE l.hdr_record_id = @hdr_record_id AND l.process_status IN ('E', 'W')
-            ORDER BY l.po_item
+            SELECT @NL + 'PO item ' + e.po_item + ' [' + e.process_status + ']: ' + e.error_msg
+            FROM (
+                SELECT DISTINCT l.po_item, l.process_status, ISNULL(l.error_msg, '') AS error_msg
+                FROM dbo.xx_poinvoice_line_stg_tbl_ob l
+                WHERE l.hdr_record_id = @hdr_record_id AND l.process_status IN ('E', 'W')
+            ) e
+            ORDER BY e.po_item
             FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, ''), '');
 
         SET @posted_list = STUFF((
-            SELECT ', ' + ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no)
-            FROM dbo.xx_poinvoice_line_stg_tbl_ob l
-            JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
-            WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
-              AND NULLIF(LTRIM(RTRIM(l.sap_sheet_no)), '') IS NOT NULL
-            ORDER BY l.po_item
+            SELECT ', ' + p.doc_no
+            FROM (
+                SELECT l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no) AS doc_no
+                FROM dbo.xx_poinvoice_line_stg_tbl_ob l
+                JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
+                WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
+                  AND NULLIF(LTRIM(RTRIM(l.sap_sheet_no)), '') IS NOT NULL
+                GROUP BY l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no)
+            ) p
+            ORDER BY p.po_item
             FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
 
         IF @posted_list IS NOT NULL
@@ -365,21 +362,28 @@ BEGIN
         complete_workflow:
 
         SET @posted_list = STUFF((
-            SELECT ', ' + ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no)
-            FROM dbo.xx_poinvoice_line_stg_tbl_ob l
-            JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
-            WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
-              AND NULLIF(LTRIM(RTRIM(l.sap_sheet_no)), '') IS NOT NULL
-            ORDER BY l.po_item
+            SELECT ', ' + p.doc_no
+            FROM (
+                SELECT l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no) AS doc_no
+                FROM dbo.xx_poinvoice_line_stg_tbl_ob l
+                JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
+                WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
+                  AND NULLIF(LTRIM(RTRIM(l.sap_sheet_no)), '') IS NOT NULL
+                GROUP BY l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no)
+            ) p
+            ORDER BY p.po_item
             FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
 
         SET @w_list = STUFF((
-            SELECT ', PO item ' + l.po_item + ' (sheet ' + ISNULL(l.sap_sheet_no, '?') + ')'
-            FROM dbo.xx_poinvoice_line_stg_tbl_ob l
-            JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
-            WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
-              AND l.process_status = 'W'
-            ORDER BY l.po_item
+            SELECT ', PO item ' + w.po_item + ' (sheet ' + w.sheet_no + ')'
+            FROM (
+                SELECT DISTINCT l.po_item, ISNULL(l.sap_sheet_no, '?') AS sheet_no
+                FROM dbo.xx_poinvoice_line_stg_tbl_ob l
+                JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
+                WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
+                  AND l.process_status = 'W'
+            ) w
+            ORDER BY w.po_item
             FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
 
         SET @done_msg = @done_msg

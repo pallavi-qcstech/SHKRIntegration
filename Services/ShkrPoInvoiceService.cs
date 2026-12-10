@@ -85,33 +85,42 @@ public sealed class ShkrPoInvoiceService(
         var isTestRun = IsTestRun(header);
         var lineResults = new List<PoInvoiceLineResult>();
 
-        foreach (var line in lines)
+        foreach (var itemLines in GroupByPoItem(lines))
         {
-            PoInvoiceLineResult lineResult;
+            var first = itemLines[0];
+            PoInvoiceLineResult itemResult;
             try
             {
-                var request = BuildRequest(header, line);
-                lineResult = await SendToSapAsync(line, request, isTestRun, CancellationToken.None);
+                var request = BuildRequest(header, itemLines);
+                itemResult = await SendToSapAsync(first, request, isTestRun, CancellationToken.None);
             }
             catch (Exception ex)
             {
-                var sapCheck = $"ML81N / ME23N, PO {header.PoNumber} item {line.PoItem}";
+                var sapCheck = $"ML81N / ME23N, PO {header.PoNumber} item {first.PoItem}";
                 var message = ex.ToSapCreateFailureMessage("entry sheet and invoice", sapCheck);
                 logger.LogError(ex, "PO Invoice failed for header record_id {RecordId}, PO {PoNumber} item {PoItem}: {Message}",
-                    header.RecordId, header.PoNumber, line.PoItem, message);
-                await SaveLineResultAsync(new PoInvoiceLineResult(line.RecordId, line.PoItem, StatusError, null, null, null, null, message));
-                await SaveHeaderResultAsync(header.RecordId, StatusError, $"PO {header.PoNumber} item {line.PoItem}: {message}");
+                    header.RecordId, header.PoNumber, first.PoItem, message);
+                foreach (var line in itemLines)
+                {
+                    await SaveLineResultAsync(new PoInvoiceLineResult(line.RecordId, line.PoItem, StatusError, null, null, null, null, message));
+                }
+
+                await SaveHeaderResultAsync(header.RecordId, StatusError, $"PO {header.PoNumber} item {first.PoItem}: {message}");
                 throw;
             }
 
-            await SaveLineResultAsync(lineResult);
-            lineResults.Add(lineResult);
+            foreach (var line in itemLines)
+            {
+                var lineResult = itemResult with { RecordId = line.RecordId };
+                await SaveLineResultAsync(lineResult);
+                lineResults.Add(lineResult);
+            }
 
             logger.LogInformation(
-                "PO Invoice PO {PoNumber} item {PoItem} (line record_id={LineRecordId}): Status={Status}, SheetNo={SheetNo}, InvDocNo={InvDocNo}.",
-                header.PoNumber, line.PoItem, line.RecordId, lineResult.Status, lineResult.SheetNo, lineResult.InvDocNo);
+                "PO Invoice PO {PoNumber} item {PoItem} ({LineCount} service line(s)): Status={Status}, SheetNo={SheetNo}, InvDocNo={InvDocNo}.",
+                header.PoNumber, first.PoItem, itemLines.Count, itemResult.Status, itemResult.SheetNo, itemResult.InvDocNo);
 
-            if (lineResult.Status is StatusError or StatusNoInvoice)
+            if (itemResult.Status is StatusError or StatusNoInvoice)
             {
                 break;
             }
@@ -181,24 +190,28 @@ public sealed class ShkrPoInvoiceService(
             return $"{item}: entry sheet {line.SapSheetNo.Trim()} was already posted for this line - not sent again.";
         }
 
-        var hasExtLine = !string.IsNullOrWhiteSpace(line.ExtLine);
-        var hasQuantity = line.Quantity is not null;
-
-        if (hasExtLine != hasQuantity)
+        if (line.GrPrice is null)
         {
-            return $"{item}: ext_line and quantity must both be filled (part of the item) or both be empty (whole open quantity).";
+            return $"{item}: the service line amount (gr_price) is missing.";
         }
 
-        if (hasQuantity && line.Quantity <= 0)
+        if (Math.Round(line.GrPrice.Value, 2, MidpointRounding.AwayFromZero) <= 0)
         {
-            return $"{item}: quantity must be above 0.";
+            return $"{item}: the service line amount (gr_price) must be above 0.00.";
         }
 
         return null;
     }
 
-    public static CreateServiceEntrySheetRequest BuildRequest(PoInvoiceHeader header, PoInvoiceLine line)
+    public static List<List<PoInvoiceLine>> GroupByPoItem(IReadOnlyList<PoInvoiceLine> lines) =>
+        lines
+            .GroupBy(l => l.PoItem?.Trim() ?? string.Empty, StringComparer.Ordinal)
+            .Select(g => g.ToList())
+            .ToList();
+
+    public static CreateServiceEntrySheetRequest BuildRequest(PoInvoiceHeader header, IReadOnlyList<PoInvoiceLine> itemLines)
     {
+        var line = itemLines[0];
         var request = new CreateServiceEntrySheetRequest
         {
             PoNumber = header.PoNumber?.Trim() ?? string.Empty,
@@ -206,7 +219,7 @@ public sealed class ShkrPoInvoiceService(
             ShortText = NullIfBlank(line.ShortText),
             Acceptance = line.Acceptance?.Trim(),
             AutoInvoice = NullIfBlank(line.AutoInvoice),
-            TestRun = IsTestRun(header) ? "X" : null,
+            TestRun = IsTestRun(header) ? "X" : string.Empty,
             PostDate = ToODataDate(line.PostDate),
             DocDate = ToODataDate(line.DocDate),
             RefDate = ToODataDate(line.RefDate),
@@ -218,19 +231,14 @@ public sealed class ShkrPoInvoiceService(
             PersonInt = NullIfBlank(line.PersonInt),
             PersonExt = NullIfBlank(line.PersonExt),
             FinEntry = NullIfBlank(line.FinEntry),
-        };
-
-        if (!string.IsNullOrWhiteSpace(line.ExtLine) && line.Quantity is not null)
-        {
-            request.EsSrvSet =
-            [
-                new ServiceEntryLineItem
+            EsSrvSet = itemLines
+                .Select(l => new ServiceEntryLineItem
                 {
-                    ExtLine = line.ExtLine.Trim(),
-                    Quantity = FormatQuantity(line.Quantity.Value),
-                },
-            ];
-        }
+                    ShortText = NullIfBlank(l.LineShortText),
+                    GrPrice = FormatAmount(l.GrPrice ?? 0m),
+                })
+                .ToList(),
+        };
 
         return request;
     }
@@ -246,8 +254,8 @@ public sealed class ShkrPoInvoiceService(
         return $"/Date({utcMidnight.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)})/";
     }
 
-    public static string FormatQuantity(decimal value) =>
-        value.ToString("0.###", CultureInfo.InvariantCulture);
+    public static string FormatAmount(decimal value) =>
+        Math.Round(value, 2, MidpointRounding.AwayFromZero).ToString("0.00", CultureInfo.InvariantCulture);
 
     public static PoInvoiceLineResult ClassifyReply(PoInvoiceLine line, CreateServiceEntrySheetResponseBody body, bool isTestRun)
     {
@@ -377,7 +385,7 @@ public sealed class ShkrPoInvoiceService(
     {
         const string sql = """
             SELECT
-                record_id, hdr_record_id, po_item, short_text, ext_line, quantity,
+                record_id, hdr_record_id, po_item, short_text, line_short_text, gr_price,
                 post_date, doc_date, ref_date, begdate, enddate, ext_number, ref_doc_no,
                 acceptance, auto_invoice, fin_entry, location, person_int, person_ext, sap_sheet_no
             FROM dbo.xx_poinvoice_line_stg_tbl_ob
@@ -401,8 +409,8 @@ public sealed class ShkrPoInvoiceService(
                 HdrRecordId = reader.GetInt64(reader.GetOrdinal("hdr_record_id")),
                 PoItem = GetString(reader, "po_item"),
                 ShortText = GetString(reader, "short_text"),
-                ExtLine = GetString(reader, "ext_line"),
-                Quantity = GetDecimal(reader, "quantity"),
+                LineShortText = GetString(reader, "line_short_text"),
+                GrPrice = GetDecimal(reader, "gr_price"),
                 PostDate = GetDate(reader, "post_date"),
                 DocDate = GetDate(reader, "doc_date"),
                 RefDate = GetDate(reader, "ref_date"),
