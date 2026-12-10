@@ -18,6 +18,12 @@ public sealed class ProjectController(ShkrProjectService projectService) : Contr
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
+        using var runLock = ShkrSyncRunLock.TryAcquire("project");
+        if (runLock is null)
+        {
+            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("project"));
+        }
+
         // var result = await projectService.FetchSapDataToStagingTableAsync(projectCode, createdon, cancellationToken);
         var result = await projectService.FetchSapDataToStagingTableAsync(lastUpdateFrom, cancellationToken);
         return Ok(result);

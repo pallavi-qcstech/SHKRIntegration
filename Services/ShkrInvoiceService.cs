@@ -14,6 +14,7 @@ public sealed class ShkrInvoiceService(
     ILogger<ShkrInvoiceService> logger)
 {
     public const string ShkrSapClientName = "ShkrSapInvoice";
+    public const string ProcedureName = "dbo.SHK_INT_SOINVOICE_IB_PRC";
 
     private const int PageSize = 500;
 
@@ -84,6 +85,7 @@ public sealed class ShkrInvoiceService(
 
         var staged = 0;
         var errors = new List<string>();
+        var stagedRecordIds = new List<long>();
 
         var orderedInvoices = invoices
             .OrderBy(i => i.InvoiceNumber.Length)
@@ -94,7 +96,7 @@ public sealed class ShkrInvoiceService(
         {
             try
             {
-                await SaveInvoice(invoice, cancellationToken);
+                stagedRecordIds.Add(await SaveInvoice(invoice, cancellationToken));
                 staged++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -109,10 +111,17 @@ public sealed class ShkrInvoiceService(
             "Invoice sync since {From:yyyy-MM-dd} finished: {Fetched} fetched, {Staged} staged, {Failed} failed.",
             effectiveFrom, invoices.Count, staged, errors.Count);
 
-        return new SyncResult(invoices.Count, staged, errors.Count, errors);
+        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+            _databaseOptions.ConnectionString,
+            ProcedureName,
+            new StagingRowsQuery(HeaderTable, "t.process_status", stagedRecordIds),
+            logger,
+            cancellationToken);
+
+        return new SyncResult(invoices.Count, staged, errors.Count, errors) { StoredProcedure = procedureResult };
     }
 
-    public async Task SaveInvoice(InvoiceHeader invoice, CancellationToken cancellationToken = default)
+    public async Task<long> SaveInvoice(InvoiceHeader invoice, CancellationToken cancellationToken = default)
     {
         var now = DateTime.Now;
 
@@ -126,6 +135,7 @@ public sealed class ShkrInvoiceService(
             await InsertLines(connection, transaction, invoice.InvoiceNumber, hdrRecordId, invoice.Lines.Results, now, cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
+            return hdrRecordId;
         }
         catch
         {

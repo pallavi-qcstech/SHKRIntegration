@@ -14,6 +14,7 @@ public sealed class ShkrDeliveryService(
     ILogger<ShkrDeliveryService> logger)
 {
     public const string ShkrSapClientName = "ShkrSapDelivery";
+    public const string ProcedureName = "dbo.SHK_INT_SODELIVERY_IB_PRC";
 
     private const int PageSize = 500;
 
@@ -81,6 +82,7 @@ public sealed class ShkrDeliveryService(
 
         var staged = 0;
         var errors = new List<string>();
+        var stagedRecordIds = new List<long>();
 
         var orderedDeliveries = deliveries
             .OrderBy(d => d.DeliveryNumber.Length)
@@ -91,7 +93,7 @@ public sealed class ShkrDeliveryService(
         {
             try
             {
-                await SaveDelivery(delivery, cancellationToken);
+                stagedRecordIds.Add(await SaveDelivery(delivery, cancellationToken));
                 staged++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -102,10 +104,17 @@ public sealed class ShkrDeliveryService(
             }
         }
 
-        return new SyncResult(deliveries.Count, staged, errors.Count, errors);
+        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+            _databaseOptions.ConnectionString,
+            ProcedureName,
+            new StagingRowsQuery("dbo.xx_delivery_hdr_stg_tbl_ib", "t.process_status", stagedRecordIds),
+            logger,
+            cancellationToken);
+
+        return new SyncResult(deliveries.Count, staged, errors.Count, errors) { StoredProcedure = procedureResult };
     }
 
-    public async Task SaveDelivery(DeliveryHeader delivery, CancellationToken cancellationToken = default)
+    public async Task<long> SaveDelivery(DeliveryHeader delivery, CancellationToken cancellationToken = default)
     {
         var now = DateTime.Now;
 
@@ -119,6 +128,7 @@ public sealed class ShkrDeliveryService(
             await SaveLines(connection, transaction, delivery.DeliveryNumber, hdrRecordId, delivery.Lines.Results, now, cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
+            return hdrRecordId;
         }
         catch
         {

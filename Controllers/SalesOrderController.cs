@@ -17,6 +17,12 @@ public sealed class SalesOrderController(ShkrSalesOrderService salesOrderService
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
+        using var runLock = ShkrSyncRunLock.TryAcquire("salesorder");
+        if (runLock is null)
+        {
+            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("salesorder"));
+        }
+
         var result = await salesOrderService.FetchSapDataToStagingTableAsync(lastUpdateFrom, cancellationToken);
         return Ok(result);
     }

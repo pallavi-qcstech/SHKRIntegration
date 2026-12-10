@@ -18,6 +18,12 @@ public sealed class WBSController(ShkrWBSService wbsService) : ControllerBase
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
+        using var runLock = ShkrSyncRunLock.TryAcquire("wbs");
+        if (runLock is null)
+        {
+            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("wbs"));
+        }
+
         // var result = await wbsService.FetchSapDataToStagingTableAsync(projectCode, cancellationToken);
         var result = await wbsService.FetchSapDataToStagingTableAsync(lastUpdateFrom, cancellationToken);
         return Ok(result);
