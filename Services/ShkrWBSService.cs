@@ -15,6 +15,8 @@ public sealed class ShkrWBSService(
     IOptions<ShkrDatabaseOptions> databaseOptions,
     ILogger<ShkrWBSService> logger)
 {
+    public const string ProcedureName = "dbo.SHK_INT_SAPCOSTCODE_IB_PRC";
+
     private readonly ShkrSapApiOptions _options = shkrSapOptions.Value;
     private readonly ShkrDatabaseOptions _databaseOptions = databaseOptions.Value;
 
@@ -46,7 +48,7 @@ public sealed class ShkrWBSService(
         return envelope.D.Results;
     }
 
-    public async Task SaveWbs(WbsHierarchy wbs, DateTime filterDate, CancellationToken cancellationToken = default)
+    public async Task<long> SaveWbs(WbsHierarchy wbs, DateTime filterDate, CancellationToken cancellationToken = default)
     {
         await using var connection = new SqlConnection(_databaseOptions.ConnectionString);
         await connection.OpenAsync(cancellationToken);
@@ -80,7 +82,8 @@ public sealed class ShkrWBSService(
             VALUES
                 (@ProjectCode, @ProjectName, @SapWbs, @SapWbsName, @ParentWbs, @WbsType,
                  @SapStrippedWbs, @Plant, @ConKey, @FuncArea, @SapCreatedOn, @OperationFlag,
-                 @ProcessStatus, @ProcessStatusWbs, @CreationDate, @LastUpdateDate)
+                 @ProcessStatus, @ProcessStatusWbs, @CreationDate, @LastUpdateDate);
+            SELECT CAST(SCOPE_IDENTITY() AS bigint);
             """;
 
         long? waitingRecordId = null;
@@ -128,7 +131,13 @@ public sealed class ShkrWBSService(
         command.Parameters.Add("@LastUpdateDate", SqlDbType.Date).Value = DateTime.Now.Date;
         command.Parameters.AddWithValue("@ProcessStatusWbs", "N");
 
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        if (waitingRecordId is not null)
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return waitingRecordId.Value;
+        }
+
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
     private string ComputeSapStrippedWbs(WbsHierarchy wbs)
@@ -177,12 +186,13 @@ public sealed class ShkrWBSService(
 
         var staged = 0;
         var errors = new List<string>();
+        var stagedRecordIds = new List<long>();
 
         foreach (var wbs in wbsRows)
         {
             try
             {
-                await SaveWbs(wbs, lastUpdateFrom, cancellationToken);
+                stagedRecordIds.Add(await SaveWbs(wbs, lastUpdateFrom, cancellationToken));
                 staged++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -192,8 +202,16 @@ public sealed class ShkrWBSService(
             }
         }
 
-        await RunShkrWBSAsync(cancellationToken);
+        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+            _databaseOptions.ConnectionString,
+            ProcedureName,
+            new StagingRowsQuery(
+                "dbo.xx_sap_costcode_stg_tbl_ib",
+                "CONCAT(ISNULL(t.process_status, '-'), '/', ISNULL(t.process_status_wbs, '-'))",
+                stagedRecordIds),
+            logger,
+            cancellationToken);
 
-        return new SyncResult(wbsRows.Count, staged, errors.Count, errors);
+        return new SyncResult(wbsRows.Count, staged, errors.Count, errors) { StoredProcedure = procedureResult };
     }
 }

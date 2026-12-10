@@ -17,6 +17,12 @@ public sealed class InvoiceController(ShkrInvoiceService invoiceService) : Contr
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
+        using var runLock = ShkrSyncRunLock.TryAcquire("invoice");
+        if (runLock is null)
+        {
+            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("invoice"));
+        }
+
         var result = await invoiceService.FetchSapDataToStagingTableAsync(lastUpdateFrom, cancellationToken);
         return Ok(result);
     }

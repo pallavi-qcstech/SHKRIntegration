@@ -16,6 +16,7 @@ public sealed class ShkrProjectService(
     ILogger<ShkrProjectService> logger)
 {
     public const string ShkrSapClientName = "ShkrSapProject";
+    public const string ProcedureName = "dbo.SHK_INT_PROJECT_IB_PRC";
 
     private readonly ShkrSapApiOptions _options = shkrSapOptions.Value;
     private readonly ShkrDatabaseOptions _databaseOptions = databaseOptions.Value;
@@ -80,12 +81,13 @@ public sealed class ShkrProjectService(
 
         var staged = 0;
         var errors = new List<string>();
+        var stagedRecordIds = new List<long>();
 
         foreach (var project in projects)
         {
             try
             {
-                await SaveProject(project, lastUpdateFrom, cancellationToken);
+                stagedRecordIds.Add(await SaveProject(project, lastUpdateFrom, cancellationToken));
                 staged++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -95,12 +97,17 @@ public sealed class ShkrProjectService(
             }
         }
 
-        await RunShkrProjectsAsync(cancellationToken);
+        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+            _databaseOptions.ConnectionString,
+            ProcedureName,
+            new StagingRowsQuery("dbo.xx_project_stg_tbl_ib", "t.process_status", stagedRecordIds),
+            logger,
+            cancellationToken);
 
-        return new SyncResult(projects.Count, staged, errors.Count, errors);
+        return new SyncResult(projects.Count, staged, errors.Count, errors) { StoredProcedure = procedureResult };
     }
 
-    public async Task SaveProject(Proj project, DateTime filterDate, CancellationToken cancellationToken = default)
+    public async Task<long> SaveProject(Proj project, DateTime filterDate, CancellationToken cancellationToken = default)
     {
         await using var connection = new SqlConnection(_databaseOptions.ConnectionString);
         await connection.OpenAsync(cancellationToken);
@@ -127,7 +134,8 @@ public sealed class ShkrProjectService(
                  operation_flag, process_status, creation_date, last_update_date)
             VALUES
                 (@ProjectCode, @ProjectName, @ProjectProfile, @StartDate, @CompanyCode, @PrDocType, @PoDocType,
-                 @OperationFlag, @ProcessStatus, @CreationDate, @LastUpdateDate)
+                 @OperationFlag, @ProcessStatus, @CreationDate, @LastUpdateDate);
+            SELECT CAST(SCOPE_IDENTITY() AS bigint);
             """;
 
         long? waitingRecordId = null;
@@ -163,6 +171,12 @@ public sealed class ShkrProjectService(
         command.Parameters.Add("@CreationDate", SqlDbType.Date).Value = filterDate.Date;
         command.Parameters.Add("@LastUpdateDate", SqlDbType.Date).Value = DateTime.Now.Date;
 
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        if (waitingRecordId is not null)
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return waitingRecordId.Value;
+        }
+
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 }
