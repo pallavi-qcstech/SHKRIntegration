@@ -92,10 +92,23 @@ public sealed class ShkrInvoiceService(
             .ThenBy(i => i.InvoiceNumber, StringComparer.Ordinal)
             .ToList();
 
+        var skippedSameVersion = 0;
+
         foreach (var invoice in orderedInvoices)
         {
             try
             {
+                if (await ShkrStagingVersionCheck.IsSameVersionStagedAsync(
+                        _databaseOptions.ConnectionString, HeaderTable, "InvoiceNumber",
+                        invoice.InvoiceNumber, invoice.LastUpdateDateTime, cancellationToken))
+                {
+                    skippedSameVersion++;
+                    logger.LogDebug(
+                        "Invoice {InvoiceNumber} with LastUpdateDateTime {LastUpdateDateTime:o} is already staged (N or S): not staged again.",
+                        invoice.InvoiceNumber, invoice.LastUpdateDateTime);
+                    continue;
+                }
+
                 stagedRecordIds.Add(await SaveInvoice(invoice, cancellationToken));
                 staged++;
             }
@@ -118,7 +131,18 @@ public sealed class ShkrInvoiceService(
             logger,
             cancellationToken);
 
-        return new SyncResult(invoices.Count, staged, errors.Count, errors) { StoredProcedure = procedureResult };
+        if (skippedSameVersion > 0)
+        {
+            logger.LogInformation(
+                "Invoice sync: {Skipped} document(s) skipped because the same SAP version (number + LastUpdateDateTime) is already staged as N or S.",
+                skippedSameVersion);
+        }
+
+        return new SyncResult(invoices.Count, staged, errors.Count, errors)
+        {
+            StoredProcedure = procedureResult,
+            SkippedSameVersion = skippedSameVersion
+        };
     }
 
     public async Task<long> SaveInvoice(InvoiceHeader invoice, CancellationToken cancellationToken = default)

@@ -49,6 +49,8 @@ public sealed class ShkrMaterialService(
                 (@MaterialNumber, @MaterialName, @Description, @CompanyCode, @MaterialGroup, @MaterialGroupDescr,
                  @MaterialType, @Industry, @BaseUom, @PoUom, @Department, @Division,
                  @ProductHierarchy, @LabOffice, @OperationFlag, @ProcessStatus, @CreationDate, @LastUpdateDate);
+
+        SELECT record_id FROM dbo.xx_material_stg_tbl_ib WHERE material_number = @MaterialNumber;
         """;
 
     public static string? ValidateSapDate(string name, string? value)
@@ -109,27 +111,39 @@ public sealed class ShkrMaterialService(
     {
         var materials = await GetMaterialsAsync(materialNumber, startDate, endDate, cancellationToken);
 
-        var (staged, errors) = await SaveMaterialsAsync(materials, DateTime.Now.Date, cancellationToken);
+        var (staged, errors, stagedRecordIds) = await StageMaterialsAsync(materials, DateTime.Now.Date, cancellationToken);
 
         logger.LogInformation(
             "Material staging completed: {Fetched} fetched, {Staged} staged, {Failed} failed.",
             materials.Count, staged, errors.Count);
 
-        await RunShkrMaterialsAsync(cancellationToken);
-        logger.LogInformation("{ProcedureName} executed.", ProcedureName);
+        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+            _databaseOptions.ConnectionString,
+            ProcedureName,
+            new StagingRowsQuery("dbo.xx_material_stg_tbl_ib", "t.process_status", stagedRecordIds),
+            logger,
+            cancellationToken);
 
-        return new SyncResult(materials.Count, staged, errors.Count, errors);
+        return new SyncResult(materials.Count, staged, errors.Count, errors) { StoredProcedure = procedureResult };
     }
 
     public async Task<(int Staged, List<string> Errors)> SaveMaterialsAsync(
         IReadOnlyList<MaterialItem> materials, DateTime runDate, CancellationToken cancellationToken = default)
     {
+        var (staged, errors, _) = await StageMaterialsAsync(materials, runDate, cancellationToken);
+        return (staged, errors);
+    }
+
+    private async Task<(int Staged, List<string> Errors, List<long> RecordIds)> StageMaterialsAsync(
+        IReadOnlyList<MaterialItem> materials, DateTime runDate, CancellationToken cancellationToken)
+    {
         var staged = 0;
         var errors = new List<string>();
+        var recordIds = new List<long>();
 
         if (materials.Count == 0)
         {
-            return (staged, errors);
+            return (staged, errors, recordIds);
         }
 
         await using var connection = new SqlConnection(_databaseOptions.ConnectionString);
@@ -141,7 +155,7 @@ public sealed class ShkrMaterialService(
 
             try
             {
-                await SaveMaterialAsync(connection, material, runDate, cancellationToken);
+                recordIds.Add(await SaveMaterialAsync(connection, material, runDate, cancellationToken));
                 staged++;
             }
             catch (SqlException ex) when (connection.State == ConnectionState.Open)
@@ -159,23 +173,10 @@ public sealed class ShkrMaterialService(
             }
         }
 
-        return (staged, errors);
+        return (staged, errors, recordIds);
     }
 
-    public async Task RunShkrMaterialsAsync(CancellationToken cancellationToken = default)
-    {
-        await using var connection = new SqlConnection(_databaseOptions.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        await using var command = new SqlCommand(ProcedureName, connection)
-        {
-            CommandType = CommandType.StoredProcedure
-        };
-
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    private static async Task SaveMaterialAsync(
+    private static async Task<long> SaveMaterialAsync(
         SqlConnection connection, MaterialItem material, DateTime runDate, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(UpsertSql, connection);
@@ -200,7 +201,7 @@ public sealed class ShkrMaterialService(
         parameters.Add("@CreationDate", SqlDbType.Date).Value = runDate;
         parameters.Add("@LastUpdateDate", SqlDbType.Date).Value = runDate;
 
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
     }
 
     private static void AddText(SqlParameterCollection parameters, string name, SqlDbType type, int columnSize, string? value)

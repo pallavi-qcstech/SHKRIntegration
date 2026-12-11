@@ -89,10 +89,23 @@ public sealed class ShkrSalesOrderService(
             .ThenBy(o => o.SalesDocumentNumber, StringComparer.Ordinal)
             .ToList();
 
+        var skippedSameVersion = 0;
+
         foreach (var order in orderedOrders)
         {
             try
             {
+                if (await ShkrStagingVersionCheck.IsSameVersionStagedAsync(
+                        _databaseOptions.ConnectionString, "dbo.xx_salesorder_hdr_stg_tbl_ib", "SalesDocumentNumber",
+                        order.SalesDocumentNumber, order.LastUpdateDateTime, cancellationToken))
+                {
+                    skippedSameVersion++;
+                    logger.LogDebug(
+                        "Sales order {SalesDocumentNumber} with LastUpdateDateTime {LastUpdateDateTime:o} is already staged (N or S): not staged again.",
+                        order.SalesDocumentNumber, order.LastUpdateDateTime);
+                    continue;
+                }
+
                 stagedRecordIds.Add(await SaveSalesOrder(order, cancellationToken));
                 staged++;
             }
@@ -111,7 +124,18 @@ public sealed class ShkrSalesOrderService(
             logger,
             cancellationToken);
 
-        return new SyncResult(orders.Count, staged, errors.Count, errors) { StoredProcedure = procedureResult };
+        if (skippedSameVersion > 0)
+        {
+            logger.LogInformation(
+                "Sales order sync: {Skipped} document(s) skipped because the same SAP version (number + LastUpdateDateTime) is already staged as N or S.",
+                skippedSameVersion);
+        }
+
+        return new SyncResult(orders.Count, staged, errors.Count, errors)
+        {
+            StoredProcedure = procedureResult,
+            SkippedSameVersion = skippedSameVersion
+        };
     }
 
     public async Task<long> SaveSalesOrder(SalesOrderHeader order, CancellationToken cancellationToken = default)
