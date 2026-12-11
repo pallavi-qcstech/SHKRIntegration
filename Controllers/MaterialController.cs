@@ -21,6 +21,12 @@ public sealed class MaterialController(ShkrMaterialService materialService) : Co
             return BadRequest(dateError);
         }
 
+        using var runLock = ShkrSyncRunLock.TryAcquire("material");
+        if (runLock is null)
+        {
+            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("material"));
+        }
+
         var result = await materialService.FetchSapDataToStagingTableAsync(materialNumber, startDate, endDate, cancellationToken);
         return Ok(result);
     }

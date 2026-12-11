@@ -13,6 +13,8 @@ public static class ShkrSapIntegrationExtensions
 {
     public static readonly TimeSpan NoRetryTimeout = TimeSpan.FromSeconds(60);
 
+    public static readonly TimeSpan SyncReadTimeout = TimeSpan.FromMinutes(5);
+
     public static IServiceCollection AddShkrSapApiOptions(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<ShkrSapApiOptions>(configuration.GetSection(ShkrSapApiOptions.SectionName));
@@ -49,6 +51,15 @@ public static class ShkrSapIntegrationExtensions
             .ConfigureHttpClient(c => c.Timeout = timeout)
             .ConfigurePrimaryHttpMessageHandler(CreateShkrSapHandler)
             .AddHttpMessageHandler<ShkrSapCsrfTokenHandler>();
+    }
+
+    public static IHttpClientBuilder AddShkrSapHttpClientSyncRead(this IServiceCollection services, string clientName)
+    {
+        return services.AddHttpClient(clientName, ConfigureShkrSapClient)
+            .ConfigureHttpClient(c => c.Timeout = SyncReadTimeout)
+            .ConfigurePrimaryHttpMessageHandler(CreateShkrSapHandler)
+            .AddHttpMessageHandler<ShkrSapCsrfTokenHandler>()
+            .AddHttpMessageHandler<ShkrSapRequestResponseLoggingHandler>();
     }
 
     private static void ConfigureShkrSapClient(IServiceProvider sp, HttpClient client)

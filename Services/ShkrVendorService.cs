@@ -18,6 +18,7 @@ public sealed class ShkrVendorService(
     ILogger<ShkrVendorService> logger) : BackgroundService
 {
     public const string ShkrSapClientName = "ShkrSap";
+    public const string ProcedureName = "dbo.SHK_INT_VENDOR_IB_PRC";
 
     private readonly ShkrSapApiOptions _shkrSapOptions = shkrSapOptions.Value;
     private readonly ShkrVendorOptions _vendorOptions = vendorOptions.Value;
@@ -144,6 +145,99 @@ public sealed class ShkrVendorService(
         string vendorId, string startDate, string endDate,
         (DateTime StartDate, DateTime EndDate)? runRecordRange, CancellationToken cancellationToken)
     {
+        var staging = await StageWindowAsync(vendorId, startDate, endDate, cancellationToken);
+
+        if (runRecordRange is { } range)
+        {
+            await InsertRunRecordAsync(range.StartDate, range.EndDate, cancellationToken);
+        }
+
+        return await PromoteAsync(staging, cancellationToken);
+    }
+
+    public async Task<VendorSchedulerRunResult?> RunForSchedulerAsync(
+        DateTime today, int maxDaysPerCall, CancellationToken cancellationToken)
+    {
+        if (!await _runLock.WaitAsync(0, cancellationToken))
+        {
+            logger.LogWarning("[{RunTagName}] Scheduled vendor step skipped: a Vendor run is already in progress.", SchedulerRunTag);
+            return null;
+        }
+
+        try
+        {
+            using var runScope = BeginRunScope(SchedulerRunTag);
+
+            var lastRunEndDate = await GetLastRunEndDateAsync(cancellationToken);
+            var (windowStart, windowEnd) = ResolveSyncDateRange(_vendorOptions, today, lastRunEndDate);
+            var chunks = SplitWindow(windowStart, windowEnd, maxDaysPerCall);
+
+            var total = new VendorStagingOutcome(0, 0, 0, [], []);
+            DateTime? movedTo = null;
+            string? sapError = null;
+
+            foreach (var (chunkStart, chunkEnd) in chunks)
+            {
+                try
+                {
+                    var staging = await StageWindowAsync(
+                        string.Empty, chunkStart.ToString(SapDateFormat), chunkEnd.ToString(SapDateFormat), cancellationToken);
+                    total = total.Add(staging);
+
+                    await InsertRunRecordAsync(chunkStart, chunkEnd, cancellationToken);
+                    movedTo = chunkEnd;
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    sapError = ex.Message;
+                    logger.LogError(
+                        ex,
+                        "Scheduled vendor call for {ChunkStart:yyyyMMdd}-{ChunkEnd:yyyyMMdd} failed: the window stays at {LastEnd:yyyy-MM-dd}; the next run fetches it again.",
+                        chunkStart, chunkEnd, movedTo ?? lastRunEndDate);
+                    break;
+                }
+            }
+
+            var result = await PromoteAsync(total, cancellationToken);
+            return new VendorSchedulerRunResult(windowStart, windowEnd, movedTo, sapError, result);
+        }
+        finally
+        {
+            _runLock.Release();
+        }
+    }
+
+    public static IReadOnlyList<(DateTime Start, DateTime End)> SplitWindow(DateTime start, DateTime end, int maxDaysPerCall)
+    {
+        start = start.Date;
+        end = end.Date;
+        if (start > end)
+        {
+            start = end;
+        }
+
+        var step = Math.Max(1, maxDaysPerCall);
+        var chunks = new List<(DateTime Start, DateTime End)>();
+        var chunkStart = start;
+
+        while (true)
+        {
+            var chunkEnd = chunkStart.AddDays(step) < end ? chunkStart.AddDays(step) : end;
+            chunks.Add((chunkStart, chunkEnd));
+            if (chunkEnd >= end)
+            {
+                break;
+            }
+
+            chunkStart = chunkEnd;
+        }
+
+        return chunks;
+    }
+
+    private async Task<VendorStagingOutcome> StageWindowAsync(
+        string vendorId, string startDate, string endDate, CancellationToken cancellationToken)
+    {
         logger.LogInformation(
             "Vendor run starting: VendorID='{VendorId}', Start_Date={StartDate}, End_Date={EndDate}.",
             vendorId, startDate, endDate);
@@ -156,6 +250,7 @@ public sealed class ShkrVendorService(
             .ToList();
 
         var errors = new List<string>();
+        var stagedRecordIds = new List<long>();
         var processed = 0;
         var unchanged = 0;
 
@@ -172,9 +267,14 @@ public sealed class ShkrVendorService(
 
             try
             {
-                if (!await SaveVendor(numericVendorId, detail, cancellationToken))
+                var recordId = await StageVendor(numericVendorId, detail, cancellationToken);
+                if (recordId is null)
                 {
                     unchanged++;
+                }
+                else
+                {
+                    stagedRecordIds.Add(recordId.Value);
                 }
 
                 processed++;
@@ -190,27 +290,82 @@ public sealed class ShkrVendorService(
             "Vendor staging completed: {Fetched} fetched, {Processed} processed ({Unchanged} unchanged, not staged again), {Failed} failed.",
             vendors.Count, processed, unchanged, errors.Count);
 
-        if (runRecordRange is { } range)
+        if (errors.Count > 0)
         {
-            await InsertRunRecordAsync(range.StartDate, range.EndDate, cancellationToken);
+            logger.LogWarning(
+                "{Count} vendor(s) of Start_Date={StartDate} End_Date={EndDate} were NOT staged and are not fetched again automatically. Re-run them with /vendor?VendorID=<id>&Start_Date={StartDate}&End_Date={EndDate}: {Errors}",
+                errors.Count, startDate, endDate, startDate, endDate, string.Join(" | ", errors));
         }
 
-        await using (var storedProcedureConnection = new SqlConnection(_databaseOptions.ConnectionString))
-        {
-            await storedProcedureConnection.OpenAsync(cancellationToken);
+        return new VendorStagingOutcome(vendors.Count, processed, unchanged, errors, stagedRecordIds);
+    }
 
-            await using var promotionCommand = new SqlCommand("dbo.SHK_INT_VENDOR_IB_PRC", storedProcedureConnection)
-            {
-                CommandType = CommandType.StoredProcedure
-            };
+    private async Task<SyncResult> PromoteAsync(VendorStagingOutcome staging, CancellationToken cancellationToken)
+    {
+        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+            _databaseOptions.ConnectionString,
+            ProcedureName,
+            new StagingRowsQuery("dbo.xx_vendor_stg_tbl_ib", "t.ProcessStatus", staging.StagedRecordIds),
+            logger,
+            cancellationToken);
 
-            await promotionCommand.ExecuteNonQueryAsync(cancellationToken);
-            logger.LogInformation("SHK_INT_VENDOR_IB_PRC executed.");
-        }
-
+        await LogRejectedVendorsOfThisCallAsync(staging.StagedRecordIds, cancellationToken);
         await LogStaleStagingErrorsAsync(cancellationToken);
 
-        return new SyncResult(vendors.Count, processed, errors.Count, errors);
+        return new SyncResult(staging.Fetched, staging.Processed, staging.Errors.Count, staging.Errors)
+        {
+            StoredProcedure = procedureResult
+        };
+    }
+
+    public async Task<IReadOnlyList<string>> LogRejectedVendorsOfThisCallAsync(
+        IReadOnlyCollection<long> stagedRecordIds, CancellationToken cancellationToken = default)
+    {
+        var rejected = new List<string>();
+        if (stagedRecordIds.Count == 0)
+        {
+            return rejected;
+        }
+
+        try
+        {
+            await using var connection = new SqlConnection(_databaseOptions.ConnectionString);
+            await connection.OpenAsync(cancellationToken);
+
+            foreach (var batch in stagedRecordIds.Distinct().Chunk(1000))
+            {
+                var idList = string.Join(",", batch);
+                var sql = $"""
+                    SELECT VendorID, PartnerType, ProcessError
+                    FROM dbo.xx_vendor_stg_tbl_ib
+                    WHERE ProcessStatus = 'E' AND record_id IN ({idList})
+                    ORDER BY VendorID
+                    """;
+
+                await using var command = new SqlCommand(sql, connection);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    var partnerType = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+                    var error = reader.IsDBNull(2) ? "(no ProcessError)" : reader.GetString(2);
+                    rejected.Add($"{reader.GetInt64(0)}/{partnerType}: {error}");
+                }
+            }
+        }
+        catch (SqlException ex)
+        {
+            logger.LogWarning(ex, "Could not read the vendors {ProcedureName} marked E in this run.", ProcedureName);
+            return rejected;
+        }
+
+        if (rejected.Count > 0)
+        {
+            logger.LogWarning(
+                "{Count} vendor(s) of this run were marked E by {ProcedureName} (fix in SAP or PMWeb, then re-run /vendor for them): {Vendors}",
+                rejected.Count, ProcedureName, string.Join(" | ", rejected));
+        }
+
+        return rejected;
     }
 
     public static (DateTime StartDate, DateTime EndDate) ResolveSyncDateRange(
@@ -343,7 +498,10 @@ public sealed class ShkrVendorService(
         return envelope.D;
     }
 
-    public async Task<bool> SaveVendor(long vendorId, VendorDetail detail, CancellationToken cancellationToken = default)
+    public async Task<bool> SaveVendor(long vendorId, VendorDetail detail, CancellationToken cancellationToken = default) =>
+        await StageVendor(vendorId, detail, cancellationToken) is not null;
+
+    public async Task<long?> StageVendor(long vendorId, VendorDetail detail, CancellationToken cancellationToken = default)
     {
         var now = DateTime.Now;
         var partnerType = detail.PartnerType ?? string.Empty;
@@ -384,7 +542,7 @@ public sealed class ShkrVendorService(
             }
 
             await transaction.CommitAsync(cancellationToken);
-            return !unchanged;
+            return unchanged ? null : recordId;
         }
         catch
         {
@@ -637,3 +795,17 @@ public sealed class ShkrVendorService(
         command.Parameters.AddWithValue("@LastUpdateDate", now);
     }
 }
+
+public sealed record VendorStagingOutcome(
+    int Fetched, int Processed, int Unchanged, List<string> Errors, List<long> StagedRecordIds)
+{
+    public VendorStagingOutcome Add(VendorStagingOutcome other) => new(
+        Fetched + other.Fetched,
+        Processed + other.Processed,
+        Unchanged + other.Unchanged,
+        [.. Errors, .. other.Errors],
+        [.. StagedRecordIds, .. other.StagedRecordIds]);
+}
+
+public sealed record VendorSchedulerRunResult(
+    DateTime WindowStart, DateTime WindowEnd, DateTime? WindowMovedTo, string? SapError, SyncResult Result);

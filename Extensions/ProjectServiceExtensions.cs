@@ -6,7 +6,7 @@ public static class ProjectServiceExtensions
 {
     public static IServiceCollection AddProjects(this IServiceCollection services)
     {
-        services.AddShkrSapHttpClient(ShkrProjectService.ShkrSapClientName);
+        services.AddShkrSapHttpClientSyncRead(ShkrProjectService.ShkrSapClientName);
         services.AddScoped<ShkrProjectService>();
 
         return services;

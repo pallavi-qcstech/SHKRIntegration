@@ -6,7 +6,7 @@ public static class InvoiceServiceExtensions
 {
     public static IServiceCollection AddInvoices(this IServiceCollection services)
     {
-        services.AddShkrSapHttpClient(ShkrInvoiceService.ShkrSapClientName);
+        services.AddShkrSapHttpClientSyncRead(ShkrInvoiceService.ShkrSapClientName);
         services.AddScoped<ShkrInvoiceService>();
 
         return services;

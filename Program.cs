@@ -43,6 +43,7 @@ builder.Services.AddPoInvoice();
 builder.Services.AddChangeOrder();
 builder.Services.AddReservations();
 builder.Services.AddMaterials();
+builder.Services.AddSyncScheduler(builder.Configuration);
 builder.Services.AddProductHierarchy();
 builder.Services.AddBudgetCostPlan();
 builder.Services.AddSetProjectStatus();

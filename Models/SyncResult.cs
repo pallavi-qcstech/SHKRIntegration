@@ -6,4 +6,7 @@ public sealed record SyncResult(int Fetched, int Staged, int Failed, IReadOnlyLi
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StoredProcedureRunResult? StoredProcedure { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SkippedSameVersion { get; init; }
 }

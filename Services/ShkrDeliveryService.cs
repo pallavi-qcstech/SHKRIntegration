@@ -89,10 +89,23 @@ public sealed class ShkrDeliveryService(
             .ThenBy(d => d.DeliveryNumber, StringComparer.Ordinal)
             .ToList();
 
+        var skippedSameVersion = 0;
+
         foreach (var delivery in orderedDeliveries)
         {
             try
             {
+                if (await ShkrStagingVersionCheck.IsSameVersionStagedAsync(
+                        _databaseOptions.ConnectionString, "dbo.xx_delivery_hdr_stg_tbl_ib", "DeliveryNumber",
+                        delivery.DeliveryNumber, delivery.LastUpdateDateTime, cancellationToken))
+                {
+                    skippedSameVersion++;
+                    logger.LogDebug(
+                        "Delivery {DeliveryNumber} with LastUpdateDateTime {LastUpdateDateTime:o} is already staged (N or S): not staged again.",
+                        delivery.DeliveryNumber, delivery.LastUpdateDateTime);
+                    continue;
+                }
+
                 stagedRecordIds.Add(await SaveDelivery(delivery, cancellationToken));
                 staged++;
             }
@@ -111,7 +124,18 @@ public sealed class ShkrDeliveryService(
             logger,
             cancellationToken);
 
-        return new SyncResult(deliveries.Count, staged, errors.Count, errors) { StoredProcedure = procedureResult };
+        if (skippedSameVersion > 0)
+        {
+            logger.LogInformation(
+                "Delivery sync: {Skipped} document(s) skipped because the same SAP version (number + LastUpdateDateTime) is already staged as N or S.",
+                skippedSameVersion);
+        }
+
+        return new SyncResult(deliveries.Count, staged, errors.Count, errors)
+        {
+            StoredProcedure = procedureResult,
+            SkippedSameVersion = skippedSameVersion
+        };
     }
 
     public async Task<long> SaveDelivery(DeliveryHeader delivery, CancellationToken cancellationToken = default)
