@@ -69,7 +69,7 @@ BEGIN
 		and wd.RecordTypeId = wrt.Id
 		and wdsa.DeliveredToStepId = wd.CurrentPendingStepId 
 		and wdsr.RoleName IN ( 'Integration User', 'Integration Admin')
-		and wrt.RecordName in ('Budgets','BudgetRequests','Commitments','CommitmentCOs','ONLINECHANGEREQUESTS')
+		and wrt.RecordName in ('Budgets','BudgetRequests','Commitments','ONLINECHANGEREQUESTS')
 		and not exists (select 1
 						from  xx_integration_tbl x
 						where wf_document_id = wd.Id
