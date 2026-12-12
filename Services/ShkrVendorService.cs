@@ -235,6 +235,11 @@ public sealed class ShkrVendorService(
         return chunks;
     }
 
+    public static bool IsEmptySapEntry(VendorDetail detail) =>
+        string.IsNullOrWhiteSpace(detail.VendorId)
+        && string.IsNullOrWhiteSpace(detail.VendorCode)
+        && string.IsNullOrWhiteSpace(detail.VendorName);
+
     private async Task<VendorStagingOutcome> StageWindowAsync(
         string vendorId, string startDate, string endDate, CancellationToken cancellationToken)
     {
@@ -243,7 +248,16 @@ public sealed class ShkrVendorService(
             vendorId, startDate, endDate);
 
         var allVendors = await GetAllVendors(startDate, endDate, vendorId, cancellationToken);
+        var emptyEntries = allVendors.VendorDetailsSet.Results.Count(IsEmptySapEntry);
+        if (emptyEntries > 0)
+        {
+            logger.LogInformation(
+                "Vendor: SAP returned {Count} empty entry (no VendorID, VendorCode or VendorName) for Start_Date={StartDate} End_Date={EndDate}: no vendor changed, nothing to stage.",
+                emptyEntries, startDate, endDate);
+        }
+
         var vendors = allVendors.VendorDetailsSet.Results
+            .Where(v => !IsEmptySapEntry(v))
             .OrderBy(v => NumericKey(v.VendorId))
             .ThenBy(v => v.VendorId, StringComparer.Ordinal)
             .ThenBy(v => v.PartnerType ?? string.Empty, StringComparer.Ordinal)

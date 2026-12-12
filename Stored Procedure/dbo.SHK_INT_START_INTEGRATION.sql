@@ -52,8 +52,8 @@ BEGIN
 		, wd.RecordId
 		, wrt.Id 
 		, wrt.RecordName
-		,CASE WHEN wrt.RecordName = 'Budgets' THEN 'ALF_SAP_INT_BUDGET'
-		 WHEN wrt.RecordName = 'BudgetRequests' THEN 'ALF_SAP_INT_BUDGET_TRF'
+		,CASE WHEN wrt.RecordName = 'Budgets' THEN 'SHK_INT_BUDGET_OB_PRC'
+		 WHEN wrt.RecordName = 'BudgetRequests' THEN 'SHK_INT_BUDGETREQUEST_OB_PRC'
 		 WHEN wrt.RecordName = 'Commitments' THEN 'SHK_INT_PURCHASEORDER_OB_PRC'
 		 WHEN wrt.RecordName = 'CommitmentCOs' THEN 'SHK_INT_CHANGEORDER_OB_PRC'
 		 WHEN wrt.RecordName = 'ONLINECHANGEREQUESTS' THEN 'ALF_SAP_INT_RFC'
@@ -69,7 +69,7 @@ BEGIN
 		and wd.RecordTypeId = wrt.Id
 		and wdsa.DeliveredToStepId = wd.CurrentPendingStepId 
 		and wdsr.RoleName IN ( 'Integration User', 'Integration Admin')
-		and wrt.RecordName in ('Budgets','BudgetRequests','Commitments','ONLINECHANGEREQUESTS')
+		and wrt.RecordName in ('Budgets','BudgetRequests','Commitments')
 		and not exists (select 1
 						from  xx_integration_tbl x
 						where wf_document_id = wd.Id
