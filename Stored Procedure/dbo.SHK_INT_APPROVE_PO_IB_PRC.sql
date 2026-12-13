@@ -50,6 +50,7 @@ DECLARE
 ,@MSG VARCHAR(MAX)
 ,@BASE_URL NVARCHAR(200) = 'http://Shaker.pmweb.local:8080/SHKRIntegration/api/Inbound/postatus' ---26/11/26 host Shaker.pmweb.local (was localhost), the same as the PR/PO/CO outbound procedures
 ,@last_action_id BIGINT ---28/11/26 last workflow action before the Reject, to check PMWeb recorded it
+,@tran_type VARCHAR(30)
 
 SET @ERROR_DESC=''
 SET @ERROR_STATUS=0
@@ -62,9 +63,9 @@ IF CURSOR_STATUS('global','bid_cursor')>=-1
 
 
 DECLARE bid_cursor CURSOR FOR
-    select record_id,wf_document_id,wf_curr_step_id,wf_prev_step_id,tran_id
+    select record_id,wf_document_id,wf_curr_step_id,wf_prev_step_id,tran_id,tran_type
         from xx_integration_tbl
-        where tran_type = 'Commitments'
+        where tran_type IN ('Commitments', 'CommitmentCOs')
         and status = 'P' ---pending for erp approval status
         and (erp_txn_number is not null and erp_txn_number <> '')
         and exists (select 1 from dbo.Workflow_Documents wd 
@@ -73,7 +74,7 @@ DECLARE bid_cursor CURSOR FOR
 
 open bid_cursor
 
-FETCH NEXT FROM bid_cursor INTO @record_id,@DocumentId, @CurrStepId,@PrevStepId,@tran_id
+FETCH NEXT FROM bid_cursor INTO @record_id,@DocumentId, @CurrStepId,@PrevStepId,@tran_id,@tran_type
 
 WHILE @@FETCH_STATUS = 0
 BEGIN
@@ -90,7 +91,7 @@ BEGIN
     IF @erp_approval_status = 'Approved'
         BEGIN
             UPDATE xx_integration_tbl
-            SET status = 'S', error_msg = 'PO Approved'
+            SET status = 'S', error_msg = CASE WHEN @tran_type = 'CommitmentCOs' THEN 'Change Order Approved' ELSE 'PO Approved' END
             WHERE record_id = @record_id
 
             --Complete workflow
@@ -145,7 +146,7 @@ BEGIN
                        AND a.ActionTypeId = 5)
                 BEGIN
                     UPDATE xx_integration_tbl
-                    SET status = 'E', error_msg = 'PO Rejected'
+                    SET status = 'E', error_msg = CASE WHEN @tran_type = 'CommitmentCOs' THEN 'Change Order Rejected' ELSE 'PO Rejected' END
                     WHERE record_id = @record_id
 
                     EXEC dbo.Workflow_CalculateCurrentPendingStepId @DocumentId=@DocumentId
@@ -162,7 +163,7 @@ BEGIN
         END
 
 
-FETCH NEXT FROM bid_cursor INTO @record_id,@DocumentId, @CurrStepId,@PrevStepId,@tran_id
+FETCH NEXT FROM bid_cursor INTO @record_id,@DocumentId, @CurrStepId,@PrevStepId,@tran_id,@tran_type
 
 END
 

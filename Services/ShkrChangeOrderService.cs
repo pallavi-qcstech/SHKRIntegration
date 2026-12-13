@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
 using SHKRIntegration.Extensions;
@@ -27,8 +26,7 @@ public sealed class ShkrChangeOrderService(
 
     private static readonly JsonSerializerOptions RequestSerializerOptions = new(JsonSerializerDefaults.General)
     {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
     public async Task<ChangeOrderResult> ChangeAsync(long recordId, CancellationToken cancellationToken = default)
@@ -43,100 +41,111 @@ public sealed class ShkrChangeOrderService(
             throw new ArgumentException($"Change Order header {header.RecordId} has no lines.");
         }
 
+        ChangeOrderResult result;
         try
         {
             var request = BuildRequest(header, lines);
 
-            var result = await SendToSapAsync(request, cancellationToken);
-
-            await PersistResultAsync(header.RecordId, result, cancellationToken);
-
-            logger.LogInformation(
-                "Change Order (header record_id={RecordId}) completed: Success={Success}, PoNumber={PoNumber}.",
-                header.RecordId, result.Success, result.PoNumber);
-
-            return result;
+            result = await SendToSapAsync(request, CancellationToken.None);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception ex)
         {
-            logger.LogError(ex, "Change Order failed for header record_id {RecordId}.", header.RecordId);
-            await PersistResultAsync(header.RecordId, new ChangeOrderResult(false, null, ex.Message), cancellationToken);
+            var sapCheck = $"ME23N, PO {header.PoNumber}";
+            var message = ex.ToSapCreateFailureMessage("PO change", sapCheck);
+            logger.LogError(ex, "Change Order failed for header record_id {RecordId}: {Message}", header.RecordId, message);
+            await SaveResultAsync(header.RecordId, new ChangeOrderResult(false, null, message));
             throw;
+        }
+
+        await SaveResultAsync(header.RecordId, result);
+
+        logger.LogInformation(
+            "Change Order (header record_id={RecordId}) completed: Success={Success}, PoNumber={PoNumber}.",
+            header.RecordId, result.Success, result.PoNumber);
+
+        return result;
+    }
+
+    private async Task SaveResultAsync(long hdrRecordId, ChangeOrderResult result)
+    {
+        try
+        {
+            await PersistResultAsync(hdrRecordId, result, CancellationToken.None);
+        }
+        catch (Exception first)
+        {
+            logger.LogWarning(first, "Saving the Change Order result for header record_id {RecordId} failed; trying once more.", hdrRecordId);
+            try
+            {
+                await PersistResultAsync(hdrRecordId, result, CancellationToken.None);
+            }
+            catch (Exception second)
+            {
+                logger.LogError(second,
+                    "Saving the Change Order result for header record_id {RecordId} failed again. SAP result: Success={Success}, PoNumber={PoNumber}, Error={Error}",
+                    hdrRecordId, result.Success, result.PoNumber, result.ErrorMessage);
+                throw;
+            }
         }
     }
 
-    private static ChangeOrderRequest BuildRequest(ChangeOrderHeader header, List<ChangeOrderLine> lines)
+    public static ChangeOrderRequest BuildRequest(ChangeOrderHeader header, List<ChangeOrderLine> lines)
     {
         var request = new ChangeOrderRequest
         {
             PoNumber = header.PoNumber ?? string.Empty,
+            CompCode = header.CompCode ?? string.Empty,
+            DocType = header.DocType ?? string.Empty,
+            Vendor = header.Vendor ?? string.Empty,
+            PurchOrg = header.PurchOrg ?? string.Empty,
+            PurGroup = header.PurGroup ?? string.Empty,
+            Currency = header.Currency ?? string.Empty,
         };
-
-        var schedules = new List<ChangeOrderSchedSetItem>();
-        var accounts = new List<ChangeOrderAccountSetItem>();
 
         foreach (var line in lines)
         {
             var poItem = line.PoItem ?? string.Empty;
-            var quantity = FormatDecimal(line.Quantity, "0.000");
 
-            var item = new ChangeOrderItemSetItem
+            request.PoItemSet.Add(new PoItemSetItem
             {
                 PoItem = poItem,
-                DeleteInd = NullIfBlank(line.DeleteInd),
-                ShortText = NullIfBlank(line.ShortText),
-                Plant = NullIfBlank(line.Plant),
-                MatlGroup = NullIfBlank(line.MatGrp),
-                Quantity = quantity,
-                PoUnit = NullIfBlank(line.PoUnit),
-                NetPrice = FormatDecimal(line.NetPrice, "0.00"),
-                PriceUnit = NullIfBlank(line.PriceUnit),
-                TaxCode = NullIfBlank(line.TaxCode),
-                AcctAssCat = NullIfBlank(line.AcctAssCat),
-            };
+                ItemCat = line.ItemCat ?? string.Empty,
+                ShortText = line.ShortText ?? string.Empty,
+                Plant = line.Plant ?? string.Empty,
+                MatlGroup = line.MatGrp ?? string.Empty,
+                Quantity = FormatQuantity(line.Quantity),
+                PoUnit = line.PoUnit ?? string.Empty,
+                TaxCode = line.TaxCode ?? string.Empty,
+                AcctAssCat = line.AcctAssCat ?? string.Empty,
+            });
 
-            if (line.LineAction == "ADD" || HasItemChange(item))
+            request.PoAccountSet.Add(new PoAccountSetItem
             {
-                request.PoItemSet.Add(item);
-            }
+                PoItem = poItem,
+                GlAccount = line.GlAccount ?? string.Empty,
+                WbsElement = NullIfBlank(line.WbsElement),
+                Network = NullIfBlank(line.Network),
+                Activity = NullIfBlank(line.Activity),
+            });
 
-            if (!string.IsNullOrWhiteSpace(line.SchedLine))
+            var limit = FormatDecimal(line.NetPrice, "0.00");
+            request.PoLimitSet.Add(new PoLimitSetItem
             {
-                schedules.Add(new ChangeOrderSchedSetItem
-                {
-                    PoItem = poItem,
-                    SchedLine = line.SchedLine,
-                    DeliveryDate = NullIfBlank(line.DeliveryDate),
-                    Quantity = quantity,
-                });
-            }
-
-            if (!string.IsNullOrWhiteSpace(line.SerialNo))
-            {
-                accounts.Add(new ChangeOrderAccountSetItem
-                {
-                    PoItem = poItem,
-                    SerialNo = line.SerialNo,
-                    GlAccount = NullIfBlank(line.GlAccount),
-                    WbsElement = NullIfBlank(line.WbsElement),
-                    Network = NullIfBlank(line.Network),
-                    Activity = NullIfBlank(line.Activity),
-                });
-            }
+                PoItem = poItem,
+                Limit = limit,
+                NoLimit = string.Empty,
+                ExpValue = limit,
+            });
         }
-
-        request.PoSchedSet = schedules.Count > 0 ? schedules : null;
-        request.PoAccountSet = accounts.Count > 0 ? accounts : null;
 
         return request;
     }
 
-    private static bool HasItemChange(ChangeOrderItemSetItem item) =>
-        item.DeleteInd is not null || item.ShortText is not null || item.Quantity is not null
-        || item.NetPrice is not null || item.PriceUnit is not null;
+    private static string FormatDecimal(decimal? value, string format) =>
+        value?.ToString(format, CultureInfo.InvariantCulture) ?? string.Empty;
 
-    private static string? FormatDecimal(decimal? value, string format) =>
-        value?.ToString(format, CultureInfo.InvariantCulture);
+    private static string FormatQuantity(decimal? value) =>
+        value is null ? string.Empty : decimal.Truncate(value.Value).ToString("0", CultureInfo.InvariantCulture);
 
     private static string? NullIfBlank(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -162,12 +171,24 @@ public sealed class ShkrChangeOrderService(
             return new ChangeOrderResult(false, null, sapErrorMessage);
         }
 
-        var envelope = await response.Content.ReadFromJsonAsync<ODataEnvelope<CreatePurchaseOrderResponseBody>>(cancellationToken)
-            ?? throw new InvalidOperationException("SAP Z_PO_CREATE_SRV returned an empty response body.");
-
-        if (string.IsNullOrWhiteSpace(envelope.D.PoNumber))
+        ODataEnvelope<CreatePurchaseOrderResponseBody>? envelope;
+        try
         {
-            throw new InvalidOperationException("SAP Z_PO_CREATE_SRV returned 201 but no PoNumber in the response body.");
+            envelope = await response.Content.ReadFromJsonAsync<ODataEnvelope<CreatePurchaseOrderResponseBody>>(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            throw new SapCreateReplyException("SAP Z_PO_CREATE_SRV answered the PO change with success but the response body could not be read.", ex);
+        }
+
+        if (envelope is null)
+        {
+            throw new SapCreateReplyException("SAP Z_PO_CREATE_SRV returned an empty response body for the PO change.");
+        }
+
+        if (string.IsNullOrWhiteSpace(envelope.D?.PoNumber))
+        {
+            throw new SapCreateReplyException("SAP Z_PO_CREATE_SRV returned 201 but no PoNumber in the response body for the PO change.");
         }
 
         return new ChangeOrderResult(true, envelope.D.PoNumber, null);
@@ -176,7 +197,7 @@ public sealed class ShkrChangeOrderService(
     private async Task<ChangeOrderHeader?> GetHeaderAsync(long recordId, CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT record_id, po_number
+            SELECT record_id, po_number, comp_code, doc_type, vendor, purch_org, pur_group, currency
             FROM dbo.xx_changeorder_hdr_stg_tbl_ob
             WHERE record_id = @RecordId AND process_status = 'N'
             """;
@@ -196,6 +217,12 @@ public sealed class ShkrChangeOrderService(
         {
             RecordId = reader.GetInt64(reader.GetOrdinal("record_id")),
             PoNumber = GetString(reader, "po_number"),
+            CompCode = GetString(reader, "comp_code"),
+            DocType = GetString(reader, "doc_type"),
+            Vendor = GetString(reader, "vendor"),
+            PurchOrg = GetString(reader, "purch_org"),
+            PurGroup = GetString(reader, "pur_group"),
+            Currency = GetString(reader, "currency"),
         };
     }
 
@@ -203,9 +230,8 @@ public sealed class ShkrChangeOrderService(
     {
         const string sql = """
             SELECT
-                record_id, hdr_record_id, line_action, po_item, delete_ind, short_text, mat_grp, plant, quantity, po_unit,
-                net_price, price_unit, tax_code, acctasscat, sched_line, delivery_date, serial_no,
-                wbs_element, gl_account, network, activity
+                record_id, hdr_record_id, line_action, po_item, item_cat, short_text, mat_grp, plant, quantity, po_unit,
+                net_price, tax_code, acctasscat, wbs_element, gl_account, network, activity
             FROM dbo.xx_changeorder_line_stg_tbl_ob
             WHERE hdr_record_id = @HdrRecordId
             ORDER BY po_item ASC, record_id ASC
@@ -227,19 +253,15 @@ public sealed class ShkrChangeOrderService(
                 HdrRecordId = reader.GetInt64(reader.GetOrdinal("hdr_record_id")),
                 LineAction = GetString(reader, "line_action"),
                 PoItem = GetString(reader, "po_item"),
-                DeleteInd = GetString(reader, "delete_ind"),
+                ItemCat = GetString(reader, "item_cat"),
                 ShortText = GetString(reader, "short_text"),
                 MatGrp = GetString(reader, "mat_grp"),
                 Plant = GetString(reader, "plant"),
                 Quantity = GetDecimal(reader, "quantity"),
                 PoUnit = GetString(reader, "po_unit"),
                 NetPrice = GetDecimal(reader, "net_price"),
-                PriceUnit = GetString(reader, "price_unit"),
                 TaxCode = GetString(reader, "tax_code"),
                 AcctAssCat = GetString(reader, "acctasscat"),
-                SchedLine = GetString(reader, "sched_line"),
-                DeliveryDate = GetString(reader, "delivery_date"),
-                SerialNo = GetString(reader, "serial_no"),
                 WbsElement = GetString(reader, "wbs_element"),
                 GlAccount = GetString(reader, "gl_account"),
                 Network = GetString(reader, "network"),

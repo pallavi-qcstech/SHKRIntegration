@@ -32,11 +32,9 @@ public sealed class DateWindowSyncStep(DateWindowSyncStepDefinition definition, 
 
     public string ProcedureName => definition.ProcedureName;
 
-    public bool UsesDateWindow => true;
-
     public async Task<SyncStepRunResult> RunAsync(SyncStepContext context, CancellationToken cancellationToken)
     {
-        var from = context.WindowFrom ?? throw new InvalidOperationException($"Step {Name} needs a window start date.");
+        var from = context.WindowFrom;
 
         using var runLock = ShkrSyncRunLock.TryAcquire(Name);
         if (runLock is null)
@@ -56,16 +54,16 @@ public sealed class VendorSyncStep(ShkrVendorService vendorService) : ISyncStep
 
     public string ProcedureName => ShkrVendorService.ProcedureName;
 
-    public bool UsesDateWindow => false;
-
     public async Task<SyncStepRunResult> RunAsync(SyncStepContext context, CancellationToken cancellationToken)
     {
-        var run = await vendorService.RunForSchedulerAsync(context.Today, context.VendorMaxDaysPerCall, cancellationToken);
+        var run = await vendorService.RunForSchedulerAsync(
+            context.WindowFrom, context.Today, context.VendorMaxDaysPerCall, cancellationToken);
         if (run is null)
         {
             return SyncStepRunResult.Busy();
         }
 
-        return new SyncStepRunResult(false, run.Result, run.WindowStart, run.WindowMovedTo, run.SapError);
+        var windowTo = run.SapError is null ? run.WindowEnd : run.WindowReachedTo;
+        return new SyncStepRunResult(false, run.Result, run.WindowStart, windowTo, run.SapError);
     }
 }

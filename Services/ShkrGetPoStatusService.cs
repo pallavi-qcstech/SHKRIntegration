@@ -13,6 +13,13 @@ public sealed class ShkrGetPoStatusService(
     ILogger<ShkrGetPoStatusService> logger)
     : ShkrGetPrPoStatusServiceBase(httpClientFactory, shkrSapOptions, prPoStatusOptions, databaseOptions, logger)
 {
+    private const string ChangeOrderPoNumberSql = """
+        SELECT c.Reference
+        FROM dbo.CostManagement_CommitmentCOs co
+        JOIN dbo.CostManagement_Commitments c ON c.Id = co.CommitmentId
+        WHERE co.Id = @TranId
+        """;
+
     private const string PoNumberSql = """
         SELECT Reference
         FROM dbo.CostManagement_Commitments
@@ -22,6 +29,11 @@ public sealed class ShkrGetPoStatusService(
     protected override string DocumentKind => "PO";
 
     protected override string ExpectedTranType => "Commitments";
+
+    protected override IReadOnlyList<string> AcceptedTranTypes => ["Commitments", "CommitmentCOs"];
+
+    protected override string NumberSqlFor(string tranType) =>
+        string.Equals(tranType, "CommitmentCOs", StringComparison.OrdinalIgnoreCase) ? ChangeOrderPoNumberSql : PoNumberSql;
 
     protected override string EntitySet => "POSet";
 

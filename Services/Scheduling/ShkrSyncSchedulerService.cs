@@ -5,14 +5,13 @@ namespace SHKRIntegration.Services.Scheduling;
 
 public sealed class ShkrSyncSchedulerService(
     IOptions<ShkrSyncSchedulerOptions> schedulerOptions,
-    IOptions<ShkrVendorOptions> vendorOptions,
     IEnumerable<ISyncStep> steps,
     ISyncRunStore runStore,
     TimeProvider timeProvider,
     ILogger<ShkrSyncSchedulerService> logger) : BackgroundService
 {
-    public const string SlotTrigger = "Slot";
-    public const string CatchUpTrigger = "CatchUp";
+    public const string ScheduledStart = "Scheduled";
+    public const string MissedRunStart = "MissedRun";
 
     private readonly ShkrSyncSchedulerOptions _options = schedulerOptions.Value;
     private readonly Dictionary<string, ISyncStep> _steps = steps.ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
@@ -37,15 +36,8 @@ public sealed class ShkrSyncSchedulerService(
             "SyncScheduler started - cycles: {Cycles} - ProcessId: {ProcessId}",
             string.Join("; ", _options.Cycles.Select(c =>
                 $"{c.Name} {c.TimeUtc:hh\\:mm} UTC ({(c.TimeUtc + TimeSpan.FromHours(_options.SapDateUtcOffsetHours)).ToString("hh\\:mm")} UTC+{_options.SapDateUtcOffsetHours}) " +
-                $"[{string.Join(" -> ", c.Jobs)}]{(c.Enabled ? string.Empty : " OFF")}")),
+                $"[{string.Join(" -> ", c.Integrations)}]{(c.Enabled ? string.Empty : " OFF")}")),
             Environment.ProcessId);
-
-        if (VendorStepScheduled() && vendorOptions.Value.DailyRunEnabled)
-        {
-            logger.LogError(
-                "SyncScheduler: the vendor step is scheduled but Vendor:DailyRunEnabled is true (ShkrVendorService runs its own daily sync). " +
-                "The scheduler SKIPS its vendor step until Vendor:DailyRunEnabled is set to false.");
-        }
 
         try
         {
@@ -69,9 +61,9 @@ public sealed class ShkrSyncSchedulerService(
                 && !await runStore.HasCycleRunSinceAsync(latest.Cycle.Name, latest.OccurrenceUtc, stoppingToken))
             {
                 logger.LogWarning(
-                    "SyncScheduler: cycle {Cycle} of {Occurrence:yyyy-MM-dd HH:mm} UTC did not run (app was down) - catching up now.",
+                    "SyncScheduler: cycle {Cycle} of {Occurrence:yyyy-MM-dd HH:mm} UTC did not run (app was down) - running the missed cycle now.",
                     latest.Cycle.Name, latest.OccurrenceUtc);
-                await RunCycleAsync(latest.Cycle, CatchUpTrigger, stoppingToken);
+                await RunCycleAsync(latest.Cycle, MissedRunStart, stoppingToken);
             }
 
             while (!stoppingToken.IsCancellationRequested)
@@ -94,7 +86,7 @@ public sealed class ShkrSyncSchedulerService(
                     }
                     else
                     {
-                        await RunCycleAsync(due.Cycle, SlotTrigger, stoppingToken);
+                        await RunCycleAsync(due.Cycle, ScheduledStart, stoppingToken);
                     }
 
                     _handled.RemoveWhere(h => h.Occurrence < now.AddDays(-3));
@@ -112,174 +104,179 @@ public sealed class ShkrSyncSchedulerService(
         }
     }
 
-    public async Task<IReadOnlyList<(string Job, string Step, SyncStepOutcome Outcome)>> RunCycleAsync(
-        ShkrSyncCycleOptions cycle, string trigger, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<(string Integration, SyncStepOutcome Outcome)>> RunCycleAsync(
+        ShkrSyncCycleOptions cycle, string startReason, CancellationToken cancellationToken)
     {
-        var cycleRunId = Guid.NewGuid();
-        var outcomes = new List<(string Job, string Step, SyncStepOutcome Outcome)>();
-        using var scope = logger.BeginScope(new Dictionary<string, object>
-        {
-            ["RunTag"] = $"[Sync-{cycle.Name} {cycleRunId.ToString("N")[..4]}] "
-        });
+        var outcomes = new List<(string Integration, SyncStepOutcome Outcome)>();
+        var cycleRun = new CycleRun(cycle.Name, startReason);
+        IDisposable? numberScope = null;
 
         try
         {
+            cycleRun.ExpectedNumber = await runStore.PeekNextCycleRunIdAsync(cancellationToken);
+            numberScope = BeginCycleScope(cycle.Name, cycleRun.ExpectedNumber);
+
             await RecoverInterruptedAsync(cancellationToken);
 
             var today = SyncSchedulerPlan.SapToday(UtcNow(), _options.SapDateUtcOffsetHours);
-            logger.LogInformation("Cycle {Cycle} ({Trigger}) starting - SAP date {Today:yyyy-MM-dd}.", cycle.Name, trigger, today);
+            logger.LogInformation("Cycle {Cycle} ({StartReason}) starting - SAP date {Today:yyyy-MM-dd}.", cycle.Name, startReason, today);
 
-            var notGoodJobs = new List<string>();
-            foreach (var jobName in cycle.Jobs)
+            var notClean = new List<string>();
+            foreach (var integration in cycle.Integrations)
             {
-                var job = _options.Jobs[jobName];
-                if (!job.Enabled)
+                var step = _steps[integration];
+                var integrationOptions = _options.Integrations.GetValueOrDefault(integration) ?? new ShkrSyncIntegrationOptions();
+
+                SyncStepOutcome outcome;
+                if (!integrationOptions.Enabled)
                 {
-                    logger.LogInformation("Job {Job} is OFF (SyncScheduler:Jobs:{Job}:Enabled = false).", jobName, jobName);
+                    logger.LogInformation("Integration {Integration} is OFF (SyncScheduler:Integrations:{Integration}:Enabled = false).", integration, integration);
+                    await RecordSkippedAsync(cycleRun, integration,
+                        $"skipped: switched off (SyncScheduler:Integrations:{integration}:Enabled = false)", cancellationToken);
+                    outcomes.Add((integration, SyncStepOutcome.Skipped));
+                    numberScope = RenumberScopeIfNeeded(cycle.Name, cycleRun, numberScope);
                     continue;
                 }
 
-                var blockingJobs = job.SkipWhenFailed.Intersect(notGoodJobs, StringComparer.OrdinalIgnoreCase).ToList();
-                if (blockingJobs.Count > 0)
+                var blocking = integrationOptions.SkipWhenFailed.Intersect(notClean, StringComparer.OrdinalIgnoreCase).ToList();
+                if (blocking.Count > 0)
                 {
-                    logger.LogWarning("Job {Job} SKIPPED: job(s) {Jobs} did not finish cleanly in this cycle.", jobName, string.Join(", ", blockingJobs));
-                    notGoodJobs.Add(jobName);
-                    continue;
+                    var reason = $"skipped: {string.Join(", ", blocking)} did not finish cleanly in this cycle";
+                    logger.LogWarning("{Integration}: SKIPPED - {Blocking} did not finish cleanly in this cycle.", integration, string.Join(", ", blocking));
+                    await RecordSkippedAsync(cycleRun, integration, reason, cancellationToken);
+                    outcome = SyncStepOutcome.Skipped;
+                }
+                else
+                {
+                    if (notClean.Count > 0)
+                    {
+                        logger.LogWarning(
+                            "{Integration} runs although {Others} did not finish cleanly in this cycle; records that need their data may go to E and are fetched again next cycle.",
+                            integration, string.Join(", ", notClean));
+                    }
+
+                    outcome = await RunStepAsync(cycleRun, step, integrationOptions, today, cancellationToken);
                 }
 
-                if (notGoodJobs.Count > 0)
+                numberScope = RenumberScopeIfNeeded(cycle.Name, cycleRun, numberScope);
+                outcomes.Add((integration, outcome));
+                if (!outcome.MovesWindow())
                 {
-                    logger.LogWarning(
-                        "Job {Job} runs although job(s) {Jobs} did not finish cleanly in this cycle; records that need their data may go to E and are fetched again next cycle.",
-                        jobName, string.Join(", ", notGoodJobs));
-                }
-
-                var jobGood = true;
-                var stopRest = false;
-                foreach (var stepName in job.Steps)
-                {
-                    var step = _steps[stepName];
-                    var stepOptions = _options.Steps.GetValueOrDefault(stepName) ?? new ShkrSyncStepOptions();
-
-                    if (!stepOptions.Enabled)
-                    {
-                        logger.LogInformation("Step {Step} is OFF (SyncScheduler:Steps:{Step}:Enabled = false).", stepName, stepName);
-                        continue;
-                    }
-
-                    SyncStepOutcome outcome;
-                    if (stopRest)
-                    {
-                        outcome = SyncStepOutcome.Skipped;
-                        logger.LogWarning("{Job}/{Step}: SKIPPED - an earlier step of this job did not finish cleanly.", jobName, stepName);
-                    }
-                    else
-                    {
-                        outcome = await RunStepAsync(cycle, jobName, step, stepOptions, today, trigger, cycleRunId, cancellationToken);
-                    }
-
-                    outcomes.Add((jobName, stepName, outcome));
-                    if (!outcome.MovesWindow())
-                    {
-                        jobGood = false;
-                        stopRest |= !job.IndependentSteps;
-                    }
-                }
-
-                if (!jobGood)
-                {
-                    notGoodJobs.Add(jobName);
+                    notClean.Add(integration);
                 }
             }
 
             logger.LogInformation(
-                "Cycle {Cycle} finished: {Outcomes}.",
-                cycle.Name, outcomes.Count == 0 ? "no steps ran" : string.Join(", ", outcomes.Select(o => $"{o.Step} {o.Outcome}")));
+                "Cycle {Cycle} (run {CycleRunId}) finished: {Outcomes}.",
+                cycle.Name, cycleRun.Number, outcomes.Count == 0 ? "nothing ran" : string.Join(", ", outcomes.Select(o => $"{o.Integration} {o.Outcome.ToRunStatus()}")));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogError(ex, "Cycle {Cycle} stopped by an unexpected error.", cycle.Name);
+        }
+        finally
+        {
+            numberScope?.Dispose();
         }
 
         return outcomes;
     }
 
     private async Task<SyncStepOutcome> RunStepAsync(
-        ShkrSyncCycleOptions cycle, string jobName, ISyncStep step, ShkrSyncStepOptions stepOptions,
-        DateTime today, string trigger, Guid cycleRunId, CancellationToken cancellationToken)
+        CycleRun cycleRun, ISyncStep step, ShkrSyncIntegrationOptions integrationOptions,
+        DateTime today, CancellationToken cancellationToken)
     {
-        if (step.Name == SyncStepNames.Vendor && vendorOptions.Value.DailyRunEnabled)
+        var lastGood = await runStore.GetLastGoodSyncToDateAsync(step.Name, cancellationToken);
+        var from = SyncSchedulerPlan.WindowStart(lastGood, integrationOptions.OverlapDays, integrationOptions.InitialFromDate, today);
+        if (from is not { } windowFrom)
         {
-            logger.LogError("{Job}/{Step}: SKIPPED - Vendor:DailyRunEnabled is true; set it to false so only the scheduler runs Vendor.", jobName, step.Name);
+            logger.LogWarning(
+                "{Integration}: SKIPPED - no earlier good run and no SyncScheduler:Integrations:{Integration}:InitialFromDate; set the first date.",
+                step.Name, step.Name);
+            await RecordSkippedAsync(cycleRun, step.Name,
+                $"skipped: no earlier good run and no SyncScheduler:Integrations:{step.Name}:InitialFromDate", cancellationToken);
             return SyncStepOutcome.Skipped;
         }
 
-        DateTime? from = null;
-        if (step.UsesDateWindow)
-        {
-            var lastGood = await runStore.GetLastGoodWindowToAsync(step.Name, cancellationToken);
-            from = SyncSchedulerPlan.WindowStart(lastGood, stepOptions.OverlapDays, stepOptions.InitialFromDate, today);
-            if (from is null)
-            {
-                logger.LogWarning(
-                    "{Job}/{Step}: SKIPPED - no earlier good run and no SyncScheduler:Steps:{Step}:InitialFromDate; set the first date.",
-                    jobName, step.Name, step.Name);
-                return SyncStepOutcome.Skipped;
-            }
-        }
-
-        var runId = await runStore.StartStepAsync(
-            new SyncRunStart(cycleRunId, cycle.Name, jobName, step.Name, trigger, from), cancellationToken);
+        var started = await runStore.StartStepAsync(cycleRun.ToStart(step.Name, windowFrom), cancellationToken);
+        cycleRun.Number = started.CycleRunId;
 
         try
         {
-            var run = await step.RunAsync(new SyncStepContext(today, from, _options.VendorMaxDaysPerCall), cancellationToken);
+            var run = await step.RunAsync(new SyncStepContext(today, windowFrom, _options.VendorMaxDaysPerCall), cancellationToken);
             var (outcome, message) = SyncStepClassifier.Classify(step, run);
-            var windowTo = step.UsesDateWindow ? today : run.WindowTo;
 
-            await runStore.FinishStepAsync(runId, outcome, run.WindowFrom ?? from, windowTo, run.Result, message, cancellationToken);
-            LogOutcome(jobName, step, outcome, run.WindowFrom ?? from, windowTo, message);
+            await runStore.FinishStepAsync(started.RecordId, outcome, run.WindowFrom ?? windowFrom, run.WindowTo, run.Result, message, cancellationToken);
+            LogOutcome(step, outcome, run.WindowFrom ?? windowFrom, run.WindowTo, message);
 
             var duplicateKeys = SyncStepClassifier.WbsDuplicateKeyErrors(step, run);
             if (duplicateKeys.Count > 0)
             {
                 logger.LogError(
-                    "{Job}/{Step}: {Procedure} wrote {Count} duplicate key error(s) to xx_int_ErrorLog (first: {ErrorMessage}). " +
+                    "{Integration}: {Procedure} wrote {Count} duplicate key error(s) to xx_int_ErrorLog (first: {ErrorMessage}). " +
                     "The SP skips its whole WBS section after this error, so WBS elements of this run may be missing for every project. " +
                     "Usual cause: a staged WBS row whose project is not in PMWeb (or not active); its WBS rows stay N, so every WBS run fails until that project is created or made active in PMWeb. " +
-                    "The step is Failed, so the next cycle fetches again from {From:yyyy-MM-dd}.",
-                    jobName, step.Name, step.ProcedureName, duplicateKeys.Count, duplicateKeys[0].ErrorMessage, run.WindowFrom ?? from);
+                    "The integration is Failed, so the next cycle fetches again from {From:yyyy-MM-dd}.",
+                    step.Name, step.ProcedureName, duplicateKeys.Count, duplicateKeys[0].ErrorMessage, run.WindowFrom ?? windowFrom);
             }
             return outcome;
         }
         catch (Exception ex) when (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
         {
-            await runStore.FinishStepAsync(runId, SyncStepOutcome.Failed, from, null, null, ShkrSyncRunStore.InterruptedMessage, CancellationToken.None);
-            logger.LogError("{Job}/{Step}: {Outcome} - {Message}.", jobName, step.Name, SyncStepOutcome.Failed, ShkrSyncRunStore.InterruptedMessage);
+            await runStore.FinishStepAsync(started.RecordId, SyncStepOutcome.Failed, windowFrom, null, null, ShkrSyncRunStore.InterruptedMessage, CancellationToken.None);
+            logger.LogError("{Integration}: {Outcome} - {Message}.", step.Name, SyncStepOutcome.Failed.ToRunStatus(), ShkrSyncRunStore.InterruptedMessage);
             throw;
         }
         catch (Exception ex)
         {
-            await runStore.FinishStepAsync(runId, SyncStepOutcome.Failed, from, null, null, ex.Message, CancellationToken.None);
-            logger.LogError(ex, "{Job}/{Step}: Failed - {Message}", jobName, step.Name, ex.Message);
+            await runStore.FinishStepAsync(started.RecordId, SyncStepOutcome.Failed, windowFrom, null, null, ex.Message, CancellationToken.None);
+            logger.LogError(ex, "{Integration}: Failed - {Message}", step.Name, ex.Message);
             return SyncStepOutcome.Failed;
         }
     }
 
-    private void LogOutcome(string jobName, ISyncStep step, SyncStepOutcome outcome, DateTime? from, DateTime? to, string message)
+    private async Task RecordSkippedAsync(CycleRun cycleRun, string integration, string reason, CancellationToken cancellationToken)
     {
-        const string template = "{Job}/{Step} window {From:yyyy-MM-dd} -> {To:yyyy-MM-dd}: {Outcome} - {Message}";
+        var started = await runStore.InsertSkippedAsync(cycleRun.ToStart(integration, null), reason, cancellationToken);
+        cycleRun.Number = started.CycleRunId;
+    }
+
+    private IDisposable? BeginCycleScope(string cycleName, int cycleRunId) =>
+        logger.BeginScope(new Dictionary<string, object>
+        {
+            ["RunTag"] = $"[Sync-{cycleName} {cycleRunId}] "
+        });
+
+    private IDisposable? RenumberScopeIfNeeded(string cycleName, CycleRun cycleRun, IDisposable? scope)
+    {
+        if (cycleRun.Number is not { } number || number == cycleRun.ExpectedNumber)
+        {
+            return scope;
+        }
+
+        logger.LogWarning(
+            "Cycle {Cycle}: the run number is {Number}, not {Expected} as read at the start (another process wrote a cycle at the same time).",
+            cycleName, number, cycleRun.ExpectedNumber);
+        cycleRun.ExpectedNumber = number;
+        scope?.Dispose();
+        return BeginCycleScope(cycleName, number);
+    }
+
+    private void LogOutcome(ISyncStep step, SyncStepOutcome outcome, DateTime? from, DateTime? to, string message)
+    {
+        const string template = "{Integration} sync {From:yyyy-MM-dd} -> {To:yyyy-MM-dd}: {Outcome} - {Message}";
+        var status = outcome.ToRunStatus();
         switch (outcome)
         {
             case SyncStepOutcome.Good:
-                logger.LogInformation(template, jobName, step.Name, from, to, outcome, message);
+                logger.LogInformation(template, step.Name, from, to, status, message);
                 break;
             case SyncStepOutcome.Warning:
             case SyncStepOutcome.Skipped:
-                logger.LogWarning(template, jobName, step.Name, from, to, outcome, message);
+                logger.LogWarning(template, step.Name, from, to, status, message);
                 break;
             default:
-                logger.LogError(template, jobName, step.Name, from, to, outcome, message);
+                logger.LogError(template, step.Name, from, to, status, message);
                 break;
         }
     }
@@ -290,17 +287,20 @@ public sealed class ShkrSyncSchedulerService(
         if (marked.Count > 0)
         {
             logger.LogError(
-                "SyncScheduler: {Count} step run(s) were interrupted by an app stop or recycle and are now marked F (fetched again next cycle): {Runs}",
+                "SyncScheduler: {Count} integration run(s) were interrupted by an app stop or recycle and are now marked Failed (fetched again next cycle): {Runs}",
                 marked.Count, string.Join(" | ", marked));
         }
     }
 
-    private bool VendorStepScheduled() =>
-        _options.Cycles.Where(c => c.Enabled)
-            .SelectMany(c => c.Jobs)
-            .Where(j => _options.Jobs.TryGetValue(j, out var job) && job.Enabled)
-            .SelectMany(j => _options.Jobs[j].Steps)
-            .Any(s => s.Equals(SyncStepNames.Vendor, StringComparison.OrdinalIgnoreCase));
-
     private DateTime UtcNow() => timeProvider.GetUtcNow().UtcDateTime;
+
+    private sealed class CycleRun(string cycleName, string startReason)
+    {
+        public int ExpectedNumber { get; set; }
+
+        public int? Number { get; set; }
+
+        public SyncRunStart ToStart(string integration, DateTime? windowFrom) =>
+            new(Number, cycleName, integration, startReason, windowFrom);
+    }
 }
