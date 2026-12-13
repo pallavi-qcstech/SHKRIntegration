@@ -56,6 +56,10 @@ public abstract class ShkrGetPrPoStatusServiceBase(
 
     protected abstract SapStatusRead Parse(int httpStatus, string body, string sapNumber);
 
+    protected virtual IReadOnlyList<string> AcceptedTranTypes => [ExpectedTranType];
+
+    protected virtual string NumberSqlFor(string tranType) => NumberSql;
+
     public static string BuildRequestUri(string servicePath, string entitySet, string? filterField, string sapNumber, string sapClient)
     {
         var basePath = $"{servicePath.TrimEnd('/')}/{entitySet}";
@@ -149,10 +153,11 @@ public abstract class ShkrGetPrPoStatusServiceBase(
             tranType = reader.IsDBNull(1) ? null : reader.GetString(1);
         }
 
-        if (!string.Equals(tranType, ExpectedTranType, StringComparison.OrdinalIgnoreCase))
+        var acceptedTranType = AcceptedTranTypes.FirstOrDefault(t => string.Equals(t, tranType, StringComparison.OrdinalIgnoreCase));
+        if (acceptedTranType is null)
         {
             return Fail(recordId, StatusCodes.Status400BadRequest,
-                $"xx_integration_tbl record_id {recordId} has tran_type '{tranType}', not '{ExpectedTranType}'; SAP was not called.");
+                $"xx_integration_tbl record_id {recordId} has tran_type '{tranType}', not '{string.Join("' or '", AcceptedTranTypes)}'; SAP was not called.");
         }
 
         if (tranId is null)
@@ -162,7 +167,7 @@ public abstract class ShkrGetPrPoStatusServiceBase(
         }
 
         string? rawNumber;
-        await using (var command = new SqlCommand(NumberSql, connection))
+        await using (var command = new SqlCommand(NumberSqlFor(acceptedTranType), connection))
         {
             command.Parameters.Add("@TranId", SqlDbType.BigInt).Value = tranId.Value;
             var value = await command.ExecuteScalarAsync(cancellationToken);

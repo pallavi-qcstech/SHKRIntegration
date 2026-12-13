@@ -10,13 +10,17 @@ public interface ISyncRunStore
 {
     Task<bool> TableExistsAsync(CancellationToken cancellationToken);
 
-    Task<long> StartStepAsync(SyncRunStart start, CancellationToken cancellationToken);
+    Task<int> PeekNextCycleRunIdAsync(CancellationToken cancellationToken);
+
+    Task<SyncRunStarted> StartStepAsync(SyncRunStart start, CancellationToken cancellationToken);
+
+    Task<SyncRunStarted> InsertSkippedAsync(SyncRunStart start, string summary, CancellationToken cancellationToken);
 
     Task FinishStepAsync(
-        long id, SyncStepOutcome outcome, DateTime? windowFrom, DateTime? windowTo,
-        SyncResult? result, string message, CancellationToken cancellationToken);
+        long recordId, SyncStepOutcome outcome, DateTime? windowFrom, DateTime? windowTo,
+        SyncResult? result, string summary, CancellationToken cancellationToken);
 
-    Task<DateTime?> GetLastGoodWindowToAsync(string stepName, CancellationToken cancellationToken);
+    Task<DateTime?> GetLastGoodSyncToDateAsync(string integrationName, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<string>> MarkInterruptedAsync(CancellationToken cancellationToken);
 
@@ -25,10 +29,10 @@ public interface ISyncRunStore
 
 public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptions) : ISyncRunStore
 {
-    public const string TableName = "dbo.xx_int_sync_run_tbl";
-    public const string InterruptedMessage = "interrupted: the app stopped or recycled while this step was running";
+    public const string TableName = "dbo.xx_int_schdlr_run_tbl";
+    public const string InterruptedMessage = "interrupted: the app stopped or recycled while this integration was running";
 
-    private const int MaxMessageLength = 2000;
+    private const int MaxSummaryLength = 2000;
 
     private readonly string _connectionString = databaseOptions.Value.ConnectionString;
 
@@ -39,73 +43,62 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
     }
 
-    public async Task<long> StartStepAsync(SyncRunStart start, CancellationToken cancellationToken)
+    public async Task<int> PeekNextCycleRunIdAsync(CancellationToken cancellationToken)
     {
-        var sql = $"""
-            INSERT INTO {TableName}
-                (cycle_run_id, cycle_name, job_name, step_name, trigger_type, window_from, started_utc, outcome, process_id)
-            OUTPUT INSERTED.id
-            VALUES (@CycleRunId, @CycleName, @JobName, @StepName, @TriggerType, @WindowFrom, SYSUTCDATETIME(), 'R', @ProcessId)
-            """;
-
         await using var connection = await OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.Add("@CycleRunId", SqlDbType.UniqueIdentifier).Value = start.CycleRunId;
-        command.Parameters.Add("@CycleName", SqlDbType.NVarChar, 50).Value = start.CycleName;
-        command.Parameters.Add("@JobName", SqlDbType.NVarChar, 50).Value = start.JobName;
-        command.Parameters.Add("@StepName", SqlDbType.NVarChar, 30).Value = start.StepName;
-        command.Parameters.Add("@TriggerType", SqlDbType.NVarChar, 10).Value = start.TriggerType;
-        command.Parameters.Add("@WindowFrom", SqlDbType.Date).Value = (object?)start.WindowFrom?.Date ?? DBNull.Value;
-        command.Parameters.Add("@ProcessId", SqlDbType.Int).Value = Environment.ProcessId;
-
-        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
+        await using var command = new SqlCommand($"SELECT ISNULL(MAX(cycle_run_id), 0) + 1 FROM {TableName}", connection);
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
     }
 
+    public Task<SyncRunStarted> StartStepAsync(SyncRunStart start, CancellationToken cancellationToken) =>
+        InsertAsync(start, SyncStepOutcomeCodes.Running, endNow: false, summary: null, cancellationToken);
+
+    public Task<SyncRunStarted> InsertSkippedAsync(SyncRunStart start, string summary, CancellationToken cancellationToken) =>
+        InsertAsync(start, SyncStepOutcomeCodes.Skipped, endNow: true, summary, cancellationToken);
+
     public async Task FinishStepAsync(
-        long id, SyncStepOutcome outcome, DateTime? windowFrom, DateTime? windowTo,
-        SyncResult? result, string message, CancellationToken cancellationToken)
+        long recordId, SyncStepOutcome outcome, DateTime? windowFrom, DateTime? windowTo,
+        SyncResult? result, string summary, CancellationToken cancellationToken)
     {
         var sql = $"""
             UPDATE {TableName}
-            SET outcome = @Outcome, ended_utc = SYSUTCDATETIME(),
-                window_from = COALESCE(@WindowFrom, window_from), window_to = @WindowTo,
-                fetched = @Fetched, staged = @Staged, failed = @Failed, e_rows = @ERows,
-                skipped_same_version = @Skipped, sp_completed = @SpCompleted, sp_seconds = @SpSeconds,
-                message = @Message
-            WHERE id = @Id
+            SET run_status = @RunStatus, end_time_utc = SYSUTCDATETIME(),
+                sync_from_date = COALESCE(@SyncFromDate, sync_from_date), sync_to_date = @SyncToDate,
+                records_from_sap = @FromSap, records_staged = @Staged, records_unchanged = @Unchanged,
+                records_not_staged = @NotStaged, records_in_error = @InError,
+                summary = @Summary
+            WHERE record_id = @RecordId
             """;
 
         var sp = result?.StoredProcedure;
 
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = new SqlCommand(sql, connection);
-        command.Parameters.Add("@Id", SqlDbType.BigInt).Value = id;
-        command.Parameters.Add("@Outcome", SqlDbType.Char, 1).Value = outcome.ToCode().ToString();
-        command.Parameters.Add("@WindowFrom", SqlDbType.Date).Value = (object?)windowFrom?.Date ?? DBNull.Value;
-        command.Parameters.Add("@WindowTo", SqlDbType.Date).Value = (object?)windowTo?.Date ?? DBNull.Value;
-        command.Parameters.Add("@Fetched", SqlDbType.Int).Value = (object?)result?.Fetched ?? DBNull.Value;
+        command.Parameters.Add("@RecordId", SqlDbType.BigInt).Value = recordId;
+        command.Parameters.Add("@RunStatus", SqlDbType.NVarChar, 10).Value = outcome.ToRunStatus();
+        command.Parameters.Add("@SyncFromDate", SqlDbType.Date).Value = (object?)windowFrom?.Date ?? DBNull.Value;
+        command.Parameters.Add("@SyncToDate", SqlDbType.Date).Value = (object?)windowTo?.Date ?? DBNull.Value;
+        command.Parameters.Add("@FromSap", SqlDbType.Int).Value = (object?)result?.Fetched ?? DBNull.Value;
         command.Parameters.Add("@Staged", SqlDbType.Int).Value = (object?)result?.Staged ?? DBNull.Value;
-        command.Parameters.Add("@Failed", SqlDbType.Int).Value = (object?)result?.Failed ?? DBNull.Value;
-        command.Parameters.Add("@ERows", SqlDbType.Int).Value =
+        command.Parameters.Add("@Unchanged", SqlDbType.Int).Value = (object?)result?.SkippedSameVersion ?? DBNull.Value;
+        command.Parameters.Add("@NotStaged", SqlDbType.Int).Value = (object?)result?.Failed ?? DBNull.Value;
+        command.Parameters.Add("@InError", SqlDbType.Int).Value =
             sp is null ? DBNull.Value : SyncStepClassifier.CountErrorRows(sp.StagingRowsOfThisCall);
-        command.Parameters.Add("@Skipped", SqlDbType.Int).Value = (object?)result?.SkippedSameVersion ?? DBNull.Value;
-        command.Parameters.Add("@SpCompleted", SqlDbType.Bit).Value = (object?)sp?.Completed ?? DBNull.Value;
-        command.Parameters.Add("@SpSeconds", SqlDbType.Decimal).Value = (object?)(sp is null ? null : (decimal)sp.DurationSeconds) ?? DBNull.Value;
-        command.Parameters["@SpSeconds"].Precision = 9;
-        command.Parameters["@SpSeconds"].Scale = 1;
-        command.Parameters.Add("@Message", SqlDbType.NVarChar, MaxMessageLength).Value =
-            message.Length > MaxMessageLength ? message[..MaxMessageLength] : message;
+        command.Parameters.Add("@Summary", SqlDbType.NVarChar, MaxSummaryLength).Value = Truncate(summary);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<DateTime?> GetLastGoodWindowToAsync(string stepName, CancellationToken cancellationToken)
+    public async Task<DateTime?> GetLastGoodSyncToDateAsync(string integrationName, CancellationToken cancellationToken)
     {
-        var sql = $"SELECT MAX(window_to) FROM {TableName} WHERE step_name = @StepName AND outcome IN ('G', 'W')";
+        var sql = $"""
+            SELECT MAX(sync_to_date) FROM {TableName}
+            WHERE integration_name = @IntegrationName AND run_status IN ('{SyncStepOutcomeCodes.Success}', '{SyncStepOutcomeCodes.Warning}')
+            """;
 
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = new SqlCommand(sql, connection);
-        command.Parameters.Add("@StepName", SqlDbType.NVarChar, 30).Value = stepName;
+        command.Parameters.Add("@IntegrationName", SqlDbType.NVarChar, 30).Value = integrationName;
 
         var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is DateTime date ? date : null;
@@ -115,17 +108,18 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
     {
         var sql = $"""
             UPDATE {TableName}
-            SET outcome = 'F',
-                ended_utc = SYSUTCDATETIME(),
-                message = @Message
-            OUTPUT CONCAT(INSERTED.step_name, ' (run id ', INSERTED.id, ', started ', CONVERT(varchar(19), INSERTED.started_utc, 120), ' UTC) -> ', INSERTED.outcome)
-            WHERE outcome = 'R'
+            SET run_status = '{SyncStepOutcomeCodes.Failed}',
+                end_time_utc = SYSUTCDATETIME(),
+                summary = @Summary
+            OUTPUT CONCAT(INSERTED.integration_name, ' (record ', INSERTED.record_id, ', cycle run ', INSERTED.cycle_run_id,
+                          ', started ', CONVERT(varchar(19), INSERTED.start_time_utc, 120), ' UTC) -> ', INSERTED.run_status)
+            WHERE run_status = '{SyncStepOutcomeCodes.Running}'
             """;
 
         var marked = new List<string>();
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = new SqlCommand(sql, connection);
-        command.Parameters.Add("@Message", SqlDbType.NVarChar, MaxMessageLength).Value = InterruptedMessage;
+        command.Parameters.Add("@Summary", SqlDbType.NVarChar, MaxSummaryLength).Value = InterruptedMessage;
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -140,7 +134,7 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
     {
         var sql = $"""
             SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM {TableName} WHERE cycle_name = @CycleName AND started_utc >= @SinceUtc) THEN 1 ELSE 0 END
+                SELECT 1 FROM {TableName} WHERE cycle_name = @CycleName AND start_time_utc >= @SinceUtc) THEN 1 ELSE 0 END
             """;
 
         await using var connection = await OpenAsync(cancellationToken);
@@ -150,6 +144,47 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
 
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
     }
+
+    private async Task<SyncRunStarted> InsertAsync(
+        SyncRunStart start, string runStatus, bool endNow, string? summary, CancellationToken cancellationToken)
+    {
+        var cycleRunId = start.CycleRunId is null
+            ? $"(SELECT ISNULL(MAX(cycle_run_id), 0) + 1 FROM {TableName} WITH (UPDLOCK, HOLDLOCK))"
+            : "@CycleRunId";
+
+        var sql = $"""
+            INSERT INTO {TableName}
+                (cycle_run_id, cycle_name, integration_name, start_reason, sync_from_date, start_time_utc, end_time_utc, run_status, summary)
+            OUTPUT INSERTED.record_id, INSERTED.cycle_run_id
+            SELECT {cycleRunId}, @CycleName, @IntegrationName, @StartReason, @SyncFromDate, SYSUTCDATETIME(),
+                   CASE WHEN @EndNow = 1 THEN SYSUTCDATETIME() END, @RunStatus, @Summary
+            """;
+
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection, transaction);
+        command.Parameters.Add("@CycleRunId", SqlDbType.Int).Value = (object?)start.CycleRunId ?? DBNull.Value;
+        command.Parameters.Add("@CycleName", SqlDbType.NVarChar, 50).Value = start.CycleName;
+        command.Parameters.Add("@IntegrationName", SqlDbType.NVarChar, 30).Value = start.IntegrationName;
+        command.Parameters.Add("@StartReason", SqlDbType.NVarChar, 10).Value = start.StartReason;
+        command.Parameters.Add("@SyncFromDate", SqlDbType.Date).Value = (object?)start.WindowFrom?.Date ?? DBNull.Value;
+        command.Parameters.Add("@EndNow", SqlDbType.Bit).Value = endNow;
+        command.Parameters.Add("@RunStatus", SqlDbType.NVarChar, 10).Value = runStatus;
+        command.Parameters.Add("@Summary", SqlDbType.NVarChar, MaxSummaryLength).Value =
+            summary is null ? DBNull.Value : Truncate(summary);
+
+        SyncRunStarted started;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            await reader.ReadAsync(cancellationToken);
+            started = new SyncRunStarted(reader.GetInt64(0), reader.GetInt32(1));
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return started;
+    }
+
+    private static string Truncate(string text) => text.Length > MaxSummaryLength ? text[..MaxSummaryLength] : text;
 
     private async Task<SqlConnection> OpenAsync(CancellationToken cancellationToken)
     {

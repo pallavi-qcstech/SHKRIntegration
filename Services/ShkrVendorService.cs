@@ -13,15 +13,13 @@ namespace SHKRIntegration.Services;
 public sealed class ShkrVendorService(
     IHttpClientFactory httpClientFactory,
     IOptions<ShkrSapApiOptions> shkrSapOptions,
-    IOptions<ShkrVendorOptions> vendorOptions,
     IOptions<ShkrDatabaseOptions> databaseOptions,
-    ILogger<ShkrVendorService> logger) : BackgroundService
+    ILogger<ShkrVendorService> logger)
 {
     public const string ShkrSapClientName = "ShkrSap";
     public const string ProcedureName = "dbo.SHK_INT_VENDOR_IB_PRC";
 
     private readonly ShkrSapApiOptions _shkrSapOptions = shkrSapOptions.Value;
-    private readonly ShkrVendorOptions _vendorOptions = vendorOptions.Value;
     private readonly ShkrDatabaseOptions _databaseOptions = databaseOptions.Value;
 
     private static readonly JsonSerializerOptions RequestSerializerOptions = new(JsonSerializerDefaults.General)
@@ -29,79 +27,12 @@ public sealed class ShkrVendorService(
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        if (!_vendorOptions.DailyRunEnabled)
-        {
-            logger.LogWarning("ShkrVendorService: daily scheduled Vendor sync is OFF (Vendor:DailyRunEnabled = false) - ProcessId: {ProcessId}", Environment.ProcessId);
-            return;
-        }
-
-        logger.LogInformation("ShkrVendorService started - daily run at {DailyRunTimeUtc} UTC - ProcessId: {ProcessId}", _vendorOptions.DailyRunTimeUtc, Environment.ProcessId);
-
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            var nextRun = DateTime.UtcNow.Date + _vendorOptions.DailyRunTimeUtc;
-            if (nextRun <= DateTime.UtcNow)
-            {
-                nextRun = nextRun.AddDays(1);
-            }
-
-            try
-            {
-                await Task.Delay(nextRun - DateTime.UtcNow, stoppingToken);
-            }
-            catch (OperationCanceledException)
-            {
-                logger.LogInformation("ShkrVendorService stopping - ProcessId: {ProcessId}", Environment.ProcessId);
-                break;
-            }
-
-            await RunScheduledAsync(stoppingToken);
-        }
-    }
-
     private const int StaleErrorThresholdDays = 7;
     private const string SapDateFormat = "yyyyMMdd";
     public const string SchedulerRunTag = "Vendor-Scheduler";
     public const string ApiRunTag = "Vendor-API";
 
     private readonly SemaphoreSlim _runLock = new(1, 1);
-
-    private async Task RunScheduledAsync(CancellationToken stoppingToken)
-    {
-        if (!await _runLock.WaitAsync(0, stoppingToken))
-        {
-            logger.LogWarning("[{RunTagName}] Daily vendor run skipped: a Vendor run is already in progress.", SchedulerRunTag);
-            return;
-        }
-
-        try
-        {
-            using var runScope = BeginRunScope(SchedulerRunTag);
-
-            try
-            {
-                var lastRunEndDateUtc = await GetLastRunEndDateAsync(stoppingToken);
-                var (startDate, endDate) = ResolveSyncDateRange(_vendorOptions, DateTime.UtcNow, lastRunEndDateUtc);
-
-                await RunAsync(
-                    string.Empty, startDate.ToString(SapDateFormat), endDate.ToString(SapDateFormat),
-                    (startDate, endDate), stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Daily vendor staging sync run failed.");
-            }
-        }
-        finally
-        {
-            _runLock.Release();
-        }
-    }
 
     public async Task<SyncResult?> RunFromApiAsync(
         string? vendorId, string startDate, string endDate, CancellationToken cancellationToken = default)
@@ -118,7 +49,8 @@ public sealed class ShkrVendorService(
 
             try
             {
-                return await RunAsync(vendorId ?? string.Empty, startDate, endDate, null, cancellationToken);
+                var staging = await StageWindowAsync(vendorId ?? string.Empty, startDate, endDate, cancellationToken);
+                return await PromoteAsync(staging, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -141,26 +73,12 @@ public sealed class ShkrVendorService(
         });
     }
 
-    private async Task<SyncResult> RunAsync(
-        string vendorId, string startDate, string endDate,
-        (DateTime StartDate, DateTime EndDate)? runRecordRange, CancellationToken cancellationToken)
-    {
-        var staging = await StageWindowAsync(vendorId, startDate, endDate, cancellationToken);
-
-        if (runRecordRange is { } range)
-        {
-            await InsertRunRecordAsync(range.StartDate, range.EndDate, cancellationToken);
-        }
-
-        return await PromoteAsync(staging, cancellationToken);
-    }
-
     public async Task<VendorSchedulerRunResult?> RunForSchedulerAsync(
-        DateTime today, int maxDaysPerCall, CancellationToken cancellationToken)
+        DateTime windowStart, DateTime today, int maxDaysPerCall, CancellationToken cancellationToken)
     {
         if (!await _runLock.WaitAsync(0, cancellationToken))
         {
-            logger.LogWarning("[{RunTagName}] Scheduled vendor step skipped: a Vendor run is already in progress.", SchedulerRunTag);
+            logger.LogWarning("[{RunTagName}] Scheduled vendor run skipped: a Vendor run is already in progress.", SchedulerRunTag);
             return null;
         }
 
@@ -168,12 +86,11 @@ public sealed class ShkrVendorService(
         {
             using var runScope = BeginRunScope(SchedulerRunTag);
 
-            var lastRunEndDate = await GetLastRunEndDateAsync(cancellationToken);
-            var (windowStart, windowEnd) = ResolveSyncDateRange(_vendorOptions, today, lastRunEndDate);
+            var windowEnd = today.Date;
             var chunks = SplitWindow(windowStart, windowEnd, maxDaysPerCall);
 
             var total = new VendorStagingOutcome(0, 0, 0, [], []);
-            DateTime? movedTo = null;
+            DateTime? reachedTo = null;
             string? sapError = null;
 
             foreach (var (chunkStart, chunkEnd) in chunks)
@@ -183,23 +100,21 @@ public sealed class ShkrVendorService(
                     var staging = await StageWindowAsync(
                         string.Empty, chunkStart.ToString(SapDateFormat), chunkEnd.ToString(SapDateFormat), cancellationToken);
                     total = total.Add(staging);
-
-                    await InsertRunRecordAsync(chunkStart, chunkEnd, cancellationToken);
-                    movedTo = chunkEnd;
+                    reachedTo = chunkEnd;
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     sapError = ex.Message;
                     logger.LogError(
                         ex,
-                        "Scheduled vendor call for {ChunkStart:yyyyMMdd}-{ChunkEnd:yyyyMMdd} failed: the window stays at {LastEnd:yyyy-MM-dd}; the next run fetches it again.",
-                        chunkStart, chunkEnd, movedTo ?? lastRunEndDate);
+                        "Scheduled vendor call for {ChunkStart:yyyyMMdd}-{ChunkEnd:yyyyMMdd} failed: the run is Failed and the next run fetches the whole window from {WindowStart:yyyy-MM-dd} again.",
+                        chunkStart, chunkEnd, windowStart);
                     break;
                 }
             }
 
             var result = await PromoteAsync(total, cancellationToken);
-            return new VendorSchedulerRunResult(windowStart, windowEnd, movedTo, sapError, result);
+            return new VendorSchedulerRunResult(windowStart.Date, windowEnd, reachedTo, sapError, result);
         }
         finally
         {
@@ -326,9 +241,10 @@ public sealed class ShkrVendorService(
         await LogRejectedVendorsOfThisCallAsync(staging.StagedRecordIds, cancellationToken);
         await LogStaleStagingErrorsAsync(cancellationToken);
 
-        return new SyncResult(staging.Fetched, staging.Processed, staging.Errors.Count, staging.Errors)
+        return new SyncResult(staging.Fetched, staging.Processed - staging.Unchanged, staging.Errors.Count, staging.Errors)
         {
-            StoredProcedure = procedureResult
+            StoredProcedure = procedureResult,
+            SkippedSameVersion = staging.Unchanged
         };
     }
 
@@ -380,45 +296,6 @@ public sealed class ShkrVendorService(
         }
 
         return rejected;
-    }
-
-    public static (DateTime StartDate, DateTime EndDate) ResolveSyncDateRange(
-        ShkrVendorOptions options, DateTime utcNow, DateTime? lastRunEndDateUtc)
-    {
-        var endDate = utcNow.Date;
-        var startDate = lastRunEndDateUtc?.Date ?? endDate.AddDays(-options.InitialLookbackDays);
-
-        return (startDate, endDate);
-    }
-
-    public async Task<DateTime?> GetLastRunEndDateAsync(CancellationToken cancellationToken = default)
-    {
-        const string sql = "SELECT TOP 1 RunEndDate FROM dbo.xx_vendor_sync_run_tbl_ib ORDER BY Id DESC";
-
-        await using var connection = new SqlConnection(_databaseOptions.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(sql, connection);
-
-        var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result as DateTime?;
-    }
-
-    public async Task InsertRunRecordAsync(DateTime runStartDate, DateTime runEndDate, CancellationToken cancellationToken = default)
-    {
-        const string sql = """
-            INSERT INTO dbo.xx_vendor_sync_run_tbl_ib (RunStartDate, RunEndDate, CreatedDate)
-            VALUES (@RunStartDate, @RunEndDate, @CreatedDate)
-            """;
-
-        await using var connection = new SqlConnection(_databaseOptions.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@RunStartDate", runStartDate);
-        command.Parameters.AddWithValue("@RunEndDate", runEndDate);
-        command.Parameters.AddWithValue("@CreatedDate", DateTime.Now);
-
-        await command.ExecuteNonQueryAsync(cancellationToken);
-        logger.LogInformation("Vendor sync watermark advanced to {RunEndDate:yyyy-MM-dd}.", runEndDate);
     }
 
     public async Task<IReadOnlyList<long>> LogStaleStagingErrorsAsync(CancellationToken cancellationToken = default)
@@ -822,4 +699,4 @@ public sealed record VendorStagingOutcome(
 }
 
 public sealed record VendorSchedulerRunResult(
-    DateTime WindowStart, DateTime WindowEnd, DateTime? WindowMovedTo, string? SapError, SyncResult Result);
+    DateTime WindowStart, DateTime WindowEnd, DateTime? WindowReachedTo, string? SapError, SyncResult Result);

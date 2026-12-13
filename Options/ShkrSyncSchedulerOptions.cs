@@ -18,9 +18,7 @@ public sealed class ShkrSyncSchedulerOptions
 
     public List<ShkrSyncCycleOptions> Cycles { get; set; } = [];
 
-    public Dictionary<string, ShkrSyncJobOptions> Jobs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
-    public Dictionary<string, ShkrSyncStepOptions> Steps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ShkrSyncIntegrationOptions> Integrations { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class ShkrSyncCycleOptions
@@ -31,25 +29,16 @@ public sealed class ShkrSyncCycleOptions
 
     public bool Enabled { get; set; } = true;
 
-    public List<string> Jobs { get; set; } = [];
+    public List<string> Integrations { get; set; } = [];
 }
 
-public sealed class ShkrSyncJobOptions
-{
-    public bool Enabled { get; set; } = true;
-
-    public List<string> Steps { get; set; } = [];
-
-    public bool IndependentSteps { get; set; }
-
-    public List<string> SkipWhenFailed { get; set; } = [];
-}
-
-public sealed class ShkrSyncStepOptions
+public sealed class ShkrSyncIntegrationOptions
 {
     public bool Enabled { get; set; } = true;
 
     public int OverlapDays { get; set; } = 1;
 
     public DateTime? InitialFromDate { get; set; }
+
+    public List<string> SkipWhenFailed { get; set; } = [];
 }

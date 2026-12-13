@@ -31,20 +31,26 @@ public enum SyncStepOutcome
 
 public static class SyncStepOutcomeCodes
 {
-    public static char ToCode(this SyncStepOutcome outcome) => outcome switch
+    public const string Running = "Running";
+    public const string Success = "Success";
+    public const string Warning = "Warning";
+    public const string Failed = "Failed";
+    public const string Skipped = "Skipped";
+
+    public static string ToRunStatus(this SyncStepOutcome outcome) => outcome switch
     {
-        SyncStepOutcome.Running => 'R',
-        SyncStepOutcome.Good => 'G',
-        SyncStepOutcome.Warning => 'W',
-        SyncStepOutcome.Failed => 'F',
-        _ => 'S'
+        SyncStepOutcome.Running => Running,
+        SyncStepOutcome.Good => Success,
+        SyncStepOutcome.Warning => Warning,
+        SyncStepOutcome.Failed => Failed,
+        _ => Skipped
     };
 
     public static bool MovesWindow(this SyncStepOutcome outcome) =>
         outcome is SyncStepOutcome.Good or SyncStepOutcome.Warning;
 }
 
-public sealed record SyncStepContext(DateTime Today, DateTime? WindowFrom, int VendorMaxDaysPerCall);
+public sealed record SyncStepContext(DateTime Today, DateTime WindowFrom, int VendorMaxDaysPerCall);
 
 public sealed record SyncStepRunResult(
     bool LockBusy,
@@ -62,15 +68,14 @@ public interface ISyncStep
 
     string ProcedureName { get; }
 
-    bool UsesDateWindow { get; }
-
     Task<SyncStepRunResult> RunAsync(SyncStepContext context, CancellationToken cancellationToken);
 }
 
 public sealed record SyncRunStart(
-    Guid CycleRunId,
+    int? CycleRunId,
     string CycleName,
-    string JobName,
-    string StepName,
-    string TriggerType,
+    string IntegrationName,
+    string StartReason,
     DateTime? WindowFrom);
+
+public sealed record SyncRunStarted(long RecordId, int CycleRunId);
