@@ -12,7 +12,8 @@ GO
 
 
 
-
+---17/12/26 PR integration dropped by the client (PO only). The PR mentions in the comments below are
+---         history; this procedure reads no PR data.
 CREATE  PROC [dbo].[SHK_INT_APPROVE_PO_IB_PRC]
 AS
 

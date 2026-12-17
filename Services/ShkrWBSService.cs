@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using SHKRIntegration.Extensions;
 using SHKRIntegration.Models;
 using SHKRIntegration.Options;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Services;
 
@@ -202,10 +203,10 @@ public sealed class ShkrWBSService(
             }
         }
 
-        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+        var procedureResult = await ShkrSapDataSyncProcedureRunner.RunAsync(
             _databaseOptions.ConnectionString,
             ProcedureName,
-            new StagingRowsQuery(
+            new SapDataSyncStagingRows(
                 "dbo.xx_sap_costcode_stg_tbl_ib",
                 "CONCAT(ISNULL(t.process_status, '-'), '/', ISNULL(t.process_status_wbs, '-'))",
                 stagedRecordIds),

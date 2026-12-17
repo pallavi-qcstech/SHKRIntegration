@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using SHKRIntegration.Extensions;
 using SHKRIntegration.Models;
 using SHKRIntegration.Options;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Services;
 
@@ -98,7 +99,7 @@ public sealed class ShkrInvoiceService(
         {
             try
             {
-                if (await ShkrStagingVersionCheck.IsSameVersionStagedAsync(
+                if (await ShkrSapDataSyncSameVersionCheck.IsSameVersionStagedAsync(
                         _databaseOptions.ConnectionString, HeaderTable, "InvoiceNumber",
                         invoice.InvoiceNumber, invoice.LastUpdateDateTime, cancellationToken))
                 {
@@ -124,10 +125,10 @@ public sealed class ShkrInvoiceService(
             "Invoice sync since {From:yyyy-MM-dd} finished: {Fetched} fetched, {Staged} staged, {Failed} failed.",
             effectiveFrom, invoices.Count, staged, errors.Count);
 
-        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+        var procedureResult = await ShkrSapDataSyncProcedureRunner.RunAsync(
             _databaseOptions.ConnectionString,
             ProcedureName,
-            new StagingRowsQuery(HeaderTable, "t.process_status", stagedRecordIds),
+            new SapDataSyncStagingRows(HeaderTable, "t.process_status", stagedRecordIds),
             logger,
             cancellationToken);
 

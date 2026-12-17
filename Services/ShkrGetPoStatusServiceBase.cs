@@ -6,18 +6,20 @@ using Microsoft.Extensions.Options;
 using SHKRIntegration.Extensions;
 using SHKRIntegration.Models;
 using SHKRIntegration.Options;
+using SHKRIntegration.Services.Scheduling;
 
 namespace SHKRIntegration.Services;
 
-public abstract class ShkrGetPrPoStatusServiceBase(
+public abstract class ShkrGetPoStatusServiceBase(
     IHttpClientFactory httpClientFactory,
     IOptions<ShkrSapApiOptions> shkrSapOptions,
-    IOptionsMonitor<ShkrGetPrPoStatusOptions> prPoStatusOptions,
     IOptions<ShkrDatabaseOptions> databaseOptions,
     ILogger logger,
     ShkrApprovalMonitor? approvalMonitor = null)
 {
-    public const string ShkrSapClientName = "ShkrSapGetPrPoStatus";
+    public const string ShkrSapClientName = "ShkrSapGetPoStatus";
+
+    public const string ServicePath = "/sap/opu/odata/sap/Z_PR_STATUS_SRV";
 
     private const string QueueRowSql = """
         SELECT tran_id, tran_type
@@ -193,7 +195,7 @@ public abstract class ShkrGetPrPoStatusServiceBase(
                 $"{DocumentKind} number '{rawNumber}' of tran_id {tranId} is not a 1-10 digit SAP number; SAP was not called.");
         }
 
-        var requestUri = BuildRequestUri(prPoStatusOptions.CurrentValue.ServicePath, EntitySet, FilterField, sapNumber,
+        var requestUri = BuildRequestUri(ServicePath, EntitySet, FilterField, sapNumber,
             _shkrSapOptions.ShkrSapClient);
 
         SapStatusRead read;

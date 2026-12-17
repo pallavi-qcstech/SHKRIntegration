@@ -4,13 +4,103 @@ using Microsoft.Extensions.Options;
 using SHKRIntegration.Models;
 using SHKRIntegration.Options;
 
-namespace SHKRIntegration.Services;
+namespace SHKRIntegration.Services.Scheduling;
+
+public sealed record SapApprovalRunSummary(
+    bool Ran,
+    bool LockTaken,
+    int ProcedureFailures,
+    ApprovalMonitorCounts? Counts);
+
+public sealed class ShkrSapApprovalSchedulerService(
+    IOptions<ShkrSapApprovalSchedulerOptions> schedulerOptions,
+    IOptions<ShkrDatabaseOptions> databaseOptions,
+    ShkrApprovalMonitor monitor,
+    TimeProvider timeProvider,
+    ILogger<ShkrSapApprovalSchedulerService> logger)
+    : ShkrClockScheduler(schedulerOptions.Value, timeProvider, logger)
+{
+    public const string PoApprovalProcedure = "SHK_INT_APPROVE_PO_IB_PRC";
+    public const string BudgetApprovalProcedure = "SHK_INT_APPROVE_BUDGET_IB_PRC";
+
+    private readonly ShkrSapApprovalSchedulerOptions _options = schedulerOptions.Value;
+    private readonly string _connectionString = databaseOptions.Value.ConnectionString;
+
+    protected override string Name => "SapApprovalScheduler";
+
+    protected override string SectionName => ShkrSapApprovalSchedulerOptions.SectionName;
+
+    protected override string Describe() =>
+        $"procedures: {string.Join(", ", _options.Procedures.Select(ShkrSql.NormalizeProcedureName))}";
+
+    protected override IReadOnlyList<string> CheckSettings() => Validate(_options);
+
+    protected override Task RunScheduledAsync(CancellationToken cancellationToken) => RunOnceAsync(cancellationToken);
+
+    public static IReadOnlyList<string> Validate(ShkrSapApprovalSchedulerOptions options)
+    {
+        var errors = ValidateClock(options, ShkrSapApprovalSchedulerOptions.SectionName);
+        ValidateProcedures(errors, $"{ShkrSapApprovalSchedulerOptions.SectionName}:Procedures", options.Procedures);
+        return errors;
+    }
+
+    public async Task<SapApprovalRunSummary> RunOnceAsync(CancellationToken cancellationToken)
+    {
+        if (await monitor.CountWorkAsync(cancellationToken) == 0)
+        {
+            Logger.LogDebug("SapApprovalScheduler: nothing waiting for approval.");
+            return new SapApprovalRunSummary(false, false, 0, null);
+        }
+
+        await using var sqlLock = await ShkrSql.TakeLockAsync(_connectionString, ShkrSql.SchedulerLock, _options.LockWaitSeconds, Logger, cancellationToken);
+        if (sqlLock is null)
+        {
+            Logger.LogWarning(
+                "SapApprovalScheduler run skipped: the lock {Lock} was still held after {Seconds} s (a SAP Integration Scheduler run or another process); next try at the next slot.",
+                ShkrSql.SchedulerLock, _options.LockWaitSeconds);
+            return new SapApprovalRunSummary(true, false, 0, null);
+        }
+
+        var runStart = await monitor.RegisterPendingAsync(cancellationToken);
+        var procedures = _options.Procedures.Select(ShkrSql.NormalizeProcedureName).ToList();
+        var failures = 0;
+        foreach (var procedure in procedures)
+        {
+            try
+            {
+                await ShkrSql.ExecuteProcedureAsync(_connectionString, procedure, _options.CommandTimeoutSeconds, null, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                failures++;
+                Logger.LogError(ex, "SapApprovalScheduler: approval procedure {Procedure} FAILED: {Message}", procedure, ex.Message);
+            }
+        }
+
+        var counts = await monitor.FinalizeAsync(
+            runStart,
+            procedures.Contains(PoApprovalProcedure, StringComparer.OrdinalIgnoreCase),
+            procedures.Contains(BudgetApprovalProcedure, StringComparer.OrdinalIgnoreCase),
+            cancellationToken);
+
+        var level = counts.Checked > 0 || counts.Approved > 0 || counts.Rejected > 0 || counts.Errors > 0 || failures > 0
+            ? LogLevel.Information
+            : LogLevel.Debug;
+        Logger.Log(
+            level,
+            "SapApprovalScheduler run: {Checked} checked with SAP, {Approved} approved, {Rejected} rejected, {Errors} SAP call error(s), " +
+            "{Waiting} still waiting ({NotChecked} not checked), {Failures} procedure failure(s). Details: {Table}.",
+            counts.Checked, counts.Approved, counts.Rejected, counts.Errors, counts.StillWaiting, counts.NotChecked, failures,
+            ShkrApprovalMonitor.TableName);
+        return new SapApprovalRunSummary(true, true, failures, counts);
+    }
+}
 
 public sealed record ApprovalMonitorCounts(int Checked, int Approved, int Rejected, int StillWaiting, int Errors, int NotChecked);
 
 public sealed class ShkrApprovalMonitor(IOptions<ShkrDatabaseOptions> databaseOptions, ILogger<ShkrApprovalMonitor> logger)
 {
-    public const string TableName = "dbo.xx_int_approval_monitor_tbl";
+    public const string TableName = "dbo.xx_int_approval_schdlr_tbl";
     public const string NoStatus = "NoStatus";
     public const string Error = "Error";
     public const int MaxSapStatusLength = 200;

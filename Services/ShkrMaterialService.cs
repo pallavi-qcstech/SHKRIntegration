@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using SHKRIntegration.Extensions;
 using SHKRIntegration.Models;
 using SHKRIntegration.Options;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Services;
 
@@ -117,10 +118,10 @@ public sealed class ShkrMaterialService(
             "Material staging completed: {Fetched} fetched, {Staged} staged, {Failed} failed.",
             materials.Count, staged, errors.Count);
 
-        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+        var procedureResult = await ShkrSapDataSyncProcedureRunner.RunAsync(
             _databaseOptions.ConnectionString,
             ProcedureName,
-            new StagingRowsQuery("dbo.xx_material_stg_tbl_ib", "t.process_status", stagedRecordIds),
+            new SapDataSyncStagingRows("dbo.xx_material_stg_tbl_ib", "t.process_status", stagedRecordIds),
             logger,
             cancellationToken);
 

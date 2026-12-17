@@ -93,6 +93,9 @@ Change Log
           off). A line whose service quantity is blank or 0 after rounding stops the PO before SAP is
           called (was: below 1). Item Quantity (POITEMSet) stays 1.
 
+17/12/26  PR integration dropped by the client (PO only). The PR mentions in the entries above and in
+          the comments below are history; this procedure reads no PR data.
+
 
 */
 

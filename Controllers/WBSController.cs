@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
 using SHKRIntegration.Services;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Controllers;
 
@@ -18,10 +19,10 @@ public sealed class WBSController(ShkrWBSService wbsService) : ControllerBase
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
-        using var runLock = ShkrSyncRunLock.TryAcquire("wbs");
+        using var runLock = ShkrSapDataSyncRunLock.TryAcquire("wbs");
         if (runLock is null)
         {
-            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("wbs"));
+            return Conflict(ShkrSapDataSyncRunLock.AlreadyRunningMessage("wbs"));
         }
 
         // var result = await wbsService.FetchSapDataToStagingTableAsync(projectCode, cancellationToken);

@@ -2,6 +2,7 @@ using Serilog;
 using Serilog.Events;
 using SHKRIntegration.Extensions;
 using SHKRIntegration.Middleware;
+using SHKRIntegration.Services.Scheduling;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
@@ -43,14 +44,14 @@ builder.Services.AddPoInvoice();
 builder.Services.AddChangeOrder();
 builder.Services.AddReservations();
 builder.Services.AddMaterials();
-builder.Services.AddSyncScheduler(builder.Configuration);
-builder.Services.AddQueueProcessor(builder.Configuration);
-builder.Services.AddApprovalScheduler(builder.Configuration);
+builder.Services.AddSapDataSyncScheduler(builder.Configuration);
+builder.Services.AddSapIntegrationScheduler(builder.Configuration);
+builder.Services.AddSapApprovalScheduler(builder.Configuration);
 builder.Services.AddProductHierarchy();
 builder.Services.AddBudgetCostPlan();
 builder.Services.AddSetProjectStatus();
 builder.Services.AddGetProjectStatus();
-builder.Services.AddGetPrPoStatus(builder.Configuration);
+builder.Services.AddGetPoStatus(builder.Configuration);
 builder.Services.AddNetworkActivities(builder.Configuration);
 
 builder.Services.AddIntegrationHealthChecks();

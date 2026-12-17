@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
 using SHKRIntegration.Services;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Controllers;
 
@@ -17,10 +18,10 @@ public sealed class SalesOrderController(ShkrSalesOrderService salesOrderService
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
-        using var runLock = ShkrSyncRunLock.TryAcquire("salesorder");
+        using var runLock = ShkrSapDataSyncRunLock.TryAcquire("salesorder");
         if (runLock is null)
         {
-            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("salesorder"));
+            return Conflict(ShkrSapDataSyncRunLock.AlreadyRunningMessage("salesorder"));
         }
 
         var result = await salesOrderService.FetchSapDataToStagingTableAsync(lastUpdateFrom, cancellationToken);

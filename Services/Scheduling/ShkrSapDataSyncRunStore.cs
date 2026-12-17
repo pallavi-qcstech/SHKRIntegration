@@ -6,18 +6,18 @@ using SHKRIntegration.Options;
 
 namespace SHKRIntegration.Services.Scheduling;
 
-public interface ISyncRunStore
+public interface ISapDataSyncRunStore
 {
     Task<bool> TableExistsAsync(CancellationToken cancellationToken);
 
     Task<int> PeekNextCycleRunIdAsync(CancellationToken cancellationToken);
 
-    Task<SyncRunStarted> StartStepAsync(SyncRunStart start, CancellationToken cancellationToken);
+    Task<SapDataSyncRunStarted> StartStepAsync(SapDataSyncRunStart start, CancellationToken cancellationToken);
 
-    Task<SyncRunStarted> InsertSkippedAsync(SyncRunStart start, string summary, CancellationToken cancellationToken);
+    Task<SapDataSyncRunStarted> InsertSkippedAsync(SapDataSyncRunStart start, string summary, CancellationToken cancellationToken);
 
     Task FinishStepAsync(
-        long recordId, SyncStepOutcome outcome, DateTime? windowFrom, DateTime? windowTo,
+        long recordId, SapDataSyncStepOutcome outcome, DateTime? windowFrom, DateTime? windowTo,
         SyncResult? result, string summary, CancellationToken cancellationToken);
 
     Task<DateTime?> GetLastGoodSyncToDateAsync(string integrationName, CancellationToken cancellationToken);
@@ -27,9 +27,9 @@ public interface ISyncRunStore
     Task<bool> HasCycleRunSinceAsync(string cycleName, DateTime sinceUtc, CancellationToken cancellationToken);
 }
 
-public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptions) : ISyncRunStore
+public sealed class ShkrSapDataSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptions) : ISapDataSyncRunStore
 {
-    public const string TableName = "dbo.xx_int_schdlr_run_tbl";
+    public const string TableName = "dbo.xx_int_data_sync_schdlr_tbl";
     public const string InterruptedMessage = "interrupted: the app stopped or recycled while this integration was running";
 
     private const int MaxSummaryLength = 2000;
@@ -50,14 +50,14 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
     }
 
-    public Task<SyncRunStarted> StartStepAsync(SyncRunStart start, CancellationToken cancellationToken) =>
-        InsertAsync(start, SyncStepOutcomeCodes.Running, endNow: false, summary: null, cancellationToken);
+    public Task<SapDataSyncRunStarted> StartStepAsync(SapDataSyncRunStart start, CancellationToken cancellationToken) =>
+        InsertAsync(start, SapDataSyncStepOutcomeCodes.Running, endNow: false, summary: null, cancellationToken);
 
-    public Task<SyncRunStarted> InsertSkippedAsync(SyncRunStart start, string summary, CancellationToken cancellationToken) =>
-        InsertAsync(start, SyncStepOutcomeCodes.Skipped, endNow: true, summary, cancellationToken);
+    public Task<SapDataSyncRunStarted> InsertSkippedAsync(SapDataSyncRunStart start, string summary, CancellationToken cancellationToken) =>
+        InsertAsync(start, SapDataSyncStepOutcomeCodes.Skipped, endNow: true, summary, cancellationToken);
 
     public async Task FinishStepAsync(
-        long recordId, SyncStepOutcome outcome, DateTime? windowFrom, DateTime? windowTo,
+        long recordId, SapDataSyncStepOutcome outcome, DateTime? windowFrom, DateTime? windowTo,
         SyncResult? result, string summary, CancellationToken cancellationToken)
     {
         var sql = $"""
@@ -83,7 +83,7 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
         command.Parameters.Add("@Unchanged", SqlDbType.Int).Value = (object?)result?.SkippedSameVersion ?? DBNull.Value;
         command.Parameters.Add("@NotStaged", SqlDbType.Int).Value = (object?)result?.Failed ?? DBNull.Value;
         command.Parameters.Add("@InError", SqlDbType.Int).Value =
-            sp is null ? DBNull.Value : SyncStepClassifier.CountErrorRows(sp.StagingRowsOfThisCall);
+            sp is null ? DBNull.Value : SapDataSyncStepClassifier.CountErrorRows(sp.StagingRowsOfThisCall);
         command.Parameters.Add("@Summary", SqlDbType.NVarChar, MaxSummaryLength).Value = Truncate(summary);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
@@ -93,7 +93,7 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
     {
         var sql = $"""
             SELECT MAX(sync_to_date) FROM {TableName}
-            WHERE integration_name = @IntegrationName AND run_status IN ('{SyncStepOutcomeCodes.Success}', '{SyncStepOutcomeCodes.Warning}')
+            WHERE integration_name = @IntegrationName AND run_status IN ('{SapDataSyncStepOutcomeCodes.Success}', '{SapDataSyncStepOutcomeCodes.Warning}')
             """;
 
         await using var connection = await OpenAsync(cancellationToken);
@@ -108,12 +108,12 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
     {
         var sql = $"""
             UPDATE {TableName}
-            SET run_status = '{SyncStepOutcomeCodes.Failed}',
+            SET run_status = '{SapDataSyncStepOutcomeCodes.Failed}',
                 end_time_utc = SYSUTCDATETIME(),
                 summary = @Summary
             OUTPUT CONCAT(INSERTED.integration_name, ' (record ', INSERTED.record_id, ', cycle run ', INSERTED.cycle_run_id,
                           ', started ', CONVERT(varchar(19), INSERTED.start_time_utc, 120), ' UTC) -> ', INSERTED.run_status)
-            WHERE run_status = '{SyncStepOutcomeCodes.Running}'
+            WHERE run_status = '{SapDataSyncStepOutcomeCodes.Running}'
             """;
 
         var marked = new List<string>();
@@ -145,8 +145,8 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
     }
 
-    private async Task<SyncRunStarted> InsertAsync(
-        SyncRunStart start, string runStatus, bool endNow, string? summary, CancellationToken cancellationToken)
+    private async Task<SapDataSyncRunStarted> InsertAsync(
+        SapDataSyncRunStart start, string runStatus, bool endNow, string? summary, CancellationToken cancellationToken)
     {
         var cycleRunId = start.CycleRunId is null
             ? $"(SELECT ISNULL(MAX(cycle_run_id), 0) + 1 FROM {TableName} WITH (UPDLOCK, HOLDLOCK))"
@@ -173,11 +173,11 @@ public sealed class ShkrSyncRunStore(IOptions<ShkrDatabaseOptions> databaseOptio
         command.Parameters.Add("@Summary", SqlDbType.NVarChar, MaxSummaryLength).Value =
             summary is null ? DBNull.Value : Truncate(summary);
 
-        SyncRunStarted started;
+        SapDataSyncRunStarted started;
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             await reader.ReadAsync(cancellationToken);
-            started = new SyncRunStarted(reader.GetInt64(0), reader.GetInt32(1));
+            started = new SapDataSyncRunStarted(reader.GetInt64(0), reader.GetInt32(1));
         }
 
         await transaction.CommitAsync(cancellationToken);

@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
 using SHKRIntegration.Services;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Controllers;
 
@@ -17,10 +18,10 @@ public sealed class InvoiceController(ShkrInvoiceService invoiceService) : Contr
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
-        using var runLock = ShkrSyncRunLock.TryAcquire("invoice");
+        using var runLock = ShkrSapDataSyncRunLock.TryAcquire("invoice");
         if (runLock is null)
         {
-            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("invoice"));
+            return Conflict(ShkrSapDataSyncRunLock.AlreadyRunningMessage("invoice"));
         }
 
         var result = await invoiceService.FetchSapDataToStagingTableAsync(lastUpdateFrom, cancellationToken);

@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
 using SHKRIntegration.Services;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Controllers;
 
@@ -17,10 +18,10 @@ public sealed class DeliveryController(ShkrDeliveryService deliveryService) : Co
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
-        using var runLock = ShkrSyncRunLock.TryAcquire("delivery");
+        using var runLock = ShkrSapDataSyncRunLock.TryAcquire("delivery");
         if (runLock is null)
         {
-            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("delivery"));
+            return Conflict(ShkrSapDataSyncRunLock.AlreadyRunningMessage("delivery"));
         }
 
         var result = await deliveryService.FetchSapDataToStagingTableAsync(lastUpdateFrom, cancellationToken);

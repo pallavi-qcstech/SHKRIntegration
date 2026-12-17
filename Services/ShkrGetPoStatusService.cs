@@ -2,17 +2,17 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using SHKRIntegration.Models;
 using SHKRIntegration.Options;
+using SHKRIntegration.Services.Scheduling;
 
 namespace SHKRIntegration.Services;
 
 public sealed class ShkrGetPoStatusService(
     IHttpClientFactory httpClientFactory,
     IOptions<ShkrSapApiOptions> shkrSapOptions,
-    IOptionsMonitor<ShkrGetPrPoStatusOptions> prPoStatusOptions,
     IOptions<ShkrDatabaseOptions> databaseOptions,
     ILogger<ShkrGetPoStatusService> logger,
     ShkrApprovalMonitor? approvalMonitor = null)
-    : ShkrGetPrPoStatusServiceBase(httpClientFactory, shkrSapOptions, prPoStatusOptions, databaseOptions, logger, approvalMonitor)
+    : ShkrGetPoStatusServiceBase(httpClientFactory, shkrSapOptions, databaseOptions, logger, approvalMonitor)
 {
     private const string ChangeOrderPoNumberSql = """
         SELECT c.Reference

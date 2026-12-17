@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 using SHKRIntegration.Extensions;
 using SHKRIntegration.Models;
 using SHKRIntegration.Options;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Services;
 
@@ -231,10 +232,10 @@ public sealed class ShkrVendorService(
 
     private async Task<SyncResult> PromoteAsync(VendorStagingOutcome staging, CancellationToken cancellationToken)
     {
-        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+        var procedureResult = await ShkrSapDataSyncProcedureRunner.RunAsync(
             _databaseOptions.ConnectionString,
             ProcedureName,
-            new StagingRowsQuery("dbo.xx_vendor_stg_tbl_ib", "t.ProcessStatus", staging.StagedRecordIds),
+            new SapDataSyncStagingRows("dbo.xx_vendor_stg_tbl_ib", "t.ProcessStatus", staging.StagedRecordIds),
             logger,
             cancellationToken);
 

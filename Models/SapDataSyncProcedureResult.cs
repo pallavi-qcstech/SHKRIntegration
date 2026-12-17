@@ -1,15 +1,15 @@
 namespace SHKRIntegration.Models;
 
-public sealed record StoredProcedureRunResult(
+public sealed record SapDataSyncProcedureResult(
     string Procedure,
     bool Completed,
     string? Error,
     double DurationSeconds,
     IReadOnlyDictionary<string, int> StagingRowsOfThisCall,
-    IReadOnlyList<StoredProcedureErrorLogEntry> ErrorLog,
+    IReadOnlyList<SapDataSyncErrorLogEntry> ErrorLog,
     string? CheckError);
 
-public sealed record StoredProcedureErrorLogEntry(
+public sealed record SapDataSyncErrorLogEntry(
     DateTime? ErrorDate,
     int? ErrorNumber,
     string? ErrorProcedure,
