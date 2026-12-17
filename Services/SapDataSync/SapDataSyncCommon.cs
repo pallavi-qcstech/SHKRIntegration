@@ -1,14 +1,72 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
 using SHKRIntegration.Models;
 
-namespace SHKRIntegration.Services;
+namespace SHKRIntegration.Services.SapDataSync;
 
-public sealed record StagingRowsQuery(string Table, string StatusExpression, IReadOnlyCollection<long> RecordIds);
+public static class ShkrSapDataSyncRunLock
+{
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> Locks = new(StringComparer.OrdinalIgnoreCase);
 
-public static class ShkrStoredProcedureRunner
+    public static IDisposable? TryAcquire(string syncName)
+    {
+        var semaphore = Locks.GetOrAdd(syncName, _ => new SemaphoreSlim(1, 1));
+        return semaphore.Wait(0) ? new Releaser(semaphore) : null;
+    }
+
+    public static string AlreadyRunningMessage(string syncName) =>
+        $"A {syncName} sync is already running. Try again when it has finished.";
+
+    private sealed class Releaser(SemaphoreSlim semaphore) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                semaphore.Release();
+            }
+        }
+    }
+}
+
+public static class ShkrSapDataSyncSameVersionCheck
+{
+    public static string BuildSql(string headerTable, string numberColumn) =>
+        $"""
+        SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM {headerTable}
+            WHERE {numberColumn} = @Number
+              AND LastUpdateDateTime = CAST(@LastUpdateDateTime AS datetime2)
+              AND process_status IN ('N', 'S')) THEN 1 ELSE 0 END
+        """;
+
+    public static async Task<bool> IsSameVersionStagedAsync(
+        string connectionString, string headerTable, string numberColumn,
+        string number, DateTime? lastUpdateDateTime, CancellationToken cancellationToken = default)
+    {
+        if (lastUpdateDateTime is null || string.IsNullOrEmpty(number))
+        {
+            return false;
+        }
+
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(BuildSql(headerTable, numberColumn), connection);
+        command.Parameters.Add("@Number", SqlDbType.NVarChar, Math.Max(10, number.Length)).Value = number;
+        command.Parameters.Add("@LastUpdateDateTime", SqlDbType.DateTime).Value = lastUpdateDateTime.Value;
+
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
+    }
+}
+
+public sealed record SapDataSyncStagingRows(string Table, string StatusExpression, IReadOnlyCollection<long> RecordIds);
+
+public static class ShkrSapDataSyncProcedureRunner
 {
     public const int CommandTimeoutSeconds = 600;
 
@@ -16,10 +74,10 @@ public static class ShkrStoredProcedureRunner
     private const int IdBatchSize = 1000;
     private const string ErrorColumnName = "Message";
 
-    public static async Task<StoredProcedureRunResult> RunAsync(
+    public static async Task<SapDataSyncProcedureResult> RunAsync(
         string connectionString,
         string procedureName,
-        StagingRowsQuery stagingRows,
+        SapDataSyncStagingRows stagingRows,
         ILogger logger,
         CancellationToken cancellationToken = default)
     {
@@ -79,7 +137,7 @@ public static class ShkrStoredProcedureRunner
         stopwatch.Stop();
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        var errorLog = new List<StoredProcedureErrorLogEntry>();
+        var errorLog = new List<SapDataSyncErrorLogEntry>();
         string? checkError = null;
 
         try
@@ -99,7 +157,7 @@ public static class ShkrStoredProcedureRunner
             checkError = $"The check after {procedureName} failed: {ex.Message}";
         }
 
-        var result = new StoredProcedureRunResult(
+        var result = new SapDataSyncProcedureResult(
             procedureName,
             completed,
             error,
@@ -125,7 +183,7 @@ public static class ShkrStoredProcedureRunner
     }
 
     private static async Task ReadStagingCountsAsync(
-        SqlConnection connection, StagingRowsQuery stagingRows, Dictionary<string, int> counts, CancellationToken cancellationToken)
+        SqlConnection connection, SapDataSyncStagingRows stagingRows, Dictionary<string, int> counts, CancellationToken cancellationToken)
     {
         if (stagingRows.RecordIds.Count == 0)
         {
@@ -161,7 +219,7 @@ public static class ShkrStoredProcedureRunner
     }
 
     private static async Task ReadErrorLogAsync(
-        SqlConnection connection, DateTime startedAt, List<StoredProcedureErrorLogEntry> errorLog, CancellationToken cancellationToken)
+        SqlConnection connection, DateTime startedAt, List<SapDataSyncErrorLogEntry> errorLog, CancellationToken cancellationToken)
     {
         var sql = $"""
             SELECT TOP ({MaxErrorLogRows}) ErrorDate, ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, ErrorDesc
@@ -175,7 +233,7 @@ public static class ShkrStoredProcedureRunner
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            errorLog.Add(new StoredProcedureErrorLogEntry(
+            errorLog.Add(new SapDataSyncErrorLogEntry(
                 reader.IsDBNull(0) ? null : Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture),
                 reader.IsDBNull(1) ? null : Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture),
                 reader.IsDBNull(2) ? null : Convert.ToString(reader.GetValue(2), CultureInfo.InvariantCulture),

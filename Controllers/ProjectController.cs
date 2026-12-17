@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
 using SHKRIntegration.Services;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Controllers;
 
@@ -18,10 +19,10 @@ public sealed class ProjectController(ShkrProjectService projectService) : Contr
             return BadRequest("lastUpdateDate is required (yyyy-MM-dd).");
         }
 
-        using var runLock = ShkrSyncRunLock.TryAcquire("project");
+        using var runLock = ShkrSapDataSyncRunLock.TryAcquire("project");
         if (runLock is null)
         {
-            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("project"));
+            return Conflict(ShkrSapDataSyncRunLock.AlreadyRunningMessage("project"));
         }
 
         // var result = await projectService.FetchSapDataToStagingTableAsync(projectCode, createdon, cancellationToken);

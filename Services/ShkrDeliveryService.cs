@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using SHKRIntegration.Extensions;
 using SHKRIntegration.Models;
 using SHKRIntegration.Options;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Services;
 
@@ -95,7 +96,7 @@ public sealed class ShkrDeliveryService(
         {
             try
             {
-                if (await ShkrStagingVersionCheck.IsSameVersionStagedAsync(
+                if (await ShkrSapDataSyncSameVersionCheck.IsSameVersionStagedAsync(
                         _databaseOptions.ConnectionString, "dbo.xx_delivery_hdr_stg_tbl_ib", "DeliveryNumber",
                         delivery.DeliveryNumber, delivery.LastUpdateDateTime, cancellationToken))
                 {
@@ -117,10 +118,10 @@ public sealed class ShkrDeliveryService(
             }
         }
 
-        var procedureResult = await ShkrStoredProcedureRunner.RunAsync(
+        var procedureResult = await ShkrSapDataSyncProcedureRunner.RunAsync(
             _databaseOptions.ConnectionString,
             ProcedureName,
-            new StagingRowsQuery("dbo.xx_delivery_hdr_stg_tbl_ib", "t.process_status", stagedRecordIds),
+            new SapDataSyncStagingRows("dbo.xx_delivery_hdr_stg_tbl_ib", "t.process_status", stagedRecordIds),
             logger,
             cancellationToken);
 

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using SHKRIntegration.Services;
+using SHKRIntegration.Services.SapDataSync;
 
 namespace SHKRIntegration.Controllers;
 
@@ -21,10 +22,10 @@ public sealed class MaterialController(ShkrMaterialService materialService) : Co
             return BadRequest(dateError);
         }
 
-        using var runLock = ShkrSyncRunLock.TryAcquire("material");
+        using var runLock = ShkrSapDataSyncRunLock.TryAcquire("material");
         if (runLock is null)
         {
-            return Conflict(ShkrSyncRunLock.AlreadyRunningMessage("material"));
+            return Conflict(ShkrSapDataSyncRunLock.AlreadyRunningMessage("material"));
         }
 
         var result = await materialService.FetchSapDataToStagingTableAsync(materialNumber, startDate, endDate, cancellationToken);

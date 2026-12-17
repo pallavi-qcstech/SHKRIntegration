@@ -60,6 +60,8 @@ Change Log
                        (Estimate_PreBids.SpecField3, as PO Create) instead of 'S000001'; blank rejected (-1).
                        A new item has no PR item behind it, so this is for consistency with the PO's
                        other items (no SAP "differs from PR" warning involved). 
+17/12/26 - Pallavi M - PR integration dropped by the client (PO only). The PR mentions in the entries
+                       above are history; this procedure reads no PR data.
 */
 
 

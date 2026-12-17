@@ -3,37 +3,37 @@ using SHKRIntegration.Options;
 
 namespace SHKRIntegration.Services.Scheduling;
 
-public sealed class ShkrSyncSchedulerService(
-    IOptions<ShkrSyncSchedulerOptions> schedulerOptions,
-    IEnumerable<ISyncStep> steps,
-    ISyncRunStore runStore,
+public sealed class ShkrSapDataSyncSchedulerService(
+    IOptions<ShkrSapDataSyncSchedulerOptions> schedulerOptions,
+    IEnumerable<ISapDataSyncStep> steps,
+    ISapDataSyncRunStore runStore,
     TimeProvider timeProvider,
-    ILogger<ShkrSyncSchedulerService> logger) : BackgroundService
+    ILogger<ShkrSapDataSyncSchedulerService> logger) : BackgroundService
 {
     public const string ScheduledStart = "Scheduled";
     public const string MissedRunStart = "MissedRun";
 
-    private readonly ShkrSyncSchedulerOptions _options = schedulerOptions.Value;
-    private readonly Dictionary<string, ISyncStep> _steps = steps.ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
+    private readonly ShkrSapDataSyncSchedulerOptions _options = schedulerOptions.Value;
+    private readonly Dictionary<string, ISapDataSyncStep> _steps = steps.ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Cycle, DateTime Occurrence)> _handled = [];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!_options.Enabled)
         {
-            logger.LogWarning("SyncScheduler is OFF (SyncScheduler:Enabled = false) - ProcessId: {ProcessId}", Environment.ProcessId);
+            logger.LogWarning("SapDataSyncScheduler is OFF (SapDataSyncScheduler:Enabled = false) - ProcessId: {ProcessId}", Environment.ProcessId);
             return;
         }
 
-        var configErrors = SyncSchedulerPlan.Validate(_options, _steps.Keys);
+        var configErrors = SapDataSyncSchedulerPlan.Validate(_options, _steps.Keys);
         if (configErrors.Count > 0)
         {
-            logger.LogError("SyncScheduler NOT started, settings are invalid: {Errors}", string.Join(" | ", configErrors));
+            logger.LogError("SapDataSyncScheduler NOT started, settings are invalid: {Errors}", string.Join(" | ", configErrors));
             return;
         }
 
         logger.LogInformation(
-            "SyncScheduler started - cycles: {Cycles} - ProcessId: {ProcessId}",
+            "SapDataSyncScheduler started - cycles: {Cycles} - ProcessId: {ProcessId}",
             string.Join("; ", _options.Cycles.Select(c =>
                 $"{c.Name} {c.TimeUtc:hh\\:mm} UTC ({(c.TimeUtc + TimeSpan.FromHours(_options.SapDateUtcOffsetHours)).ToString("hh\\:mm")} UTC+{_options.SapDateUtcOffsetHours}) " +
                 $"[{string.Join(" -> ", c.Integrations)}]{(c.Enabled ? string.Empty : " OFF")}")),
@@ -45,23 +45,23 @@ public sealed class ShkrSyncSchedulerService(
 
             if (!await runStore.TableExistsAsync(stoppingToken))
             {
-                logger.LogError("SyncScheduler NOT started: table {Table} does not exist.", ShkrSyncRunStore.TableName);
+                logger.LogError("SapDataSyncScheduler NOT started: table {Table} does not exist.", ShkrSapDataSyncRunStore.TableName);
                 return;
             }
 
             var startNow = UtcNow();
-            foreach (var occurrence in SyncSchedulerPlan.Occurrences(_options.Cycles, startNow).Where(o => o.OccurrenceUtc <= startNow))
+            foreach (var occurrence in SapDataSyncSchedulerPlan.Occurrences(_options.Cycles, startNow).Where(o => o.OccurrenceUtc <= startNow))
             {
                 _handled.Add((occurrence.Cycle.Name, occurrence.OccurrenceUtc));
             }
 
             await RecoverInterruptedAsync(stoppingToken);
 
-            if (_options.CatchUpOnStartup && SyncSchedulerPlan.LatestPast(_options.Cycles, startNow) is { } latest
+            if (_options.CatchUpOnStartup && SapDataSyncSchedulerPlan.LatestPast(_options.Cycles, startNow) is { } latest
                 && !await runStore.HasCycleRunSinceAsync(latest.Cycle.Name, latest.OccurrenceUtc, stoppingToken))
             {
                 logger.LogWarning(
-                    "SyncScheduler: cycle {Cycle} of {Occurrence:yyyy-MM-dd HH:mm} UTC did not run (app was down) - running the missed cycle now.",
+                    "SapDataSyncScheduler: cycle {Cycle} of {Occurrence:yyyy-MM-dd HH:mm} UTC did not run (app was down) - running the missed cycle now.",
                     latest.Cycle.Name, latest.OccurrenceUtc);
                 await RunCycleAsync(latest.Cycle, MissedRunStart, stoppingToken);
             }
@@ -69,7 +69,7 @@ public sealed class ShkrSyncSchedulerService(
             while (!stoppingToken.IsCancellationRequested)
             {
                 var now = UtcNow();
-                var due = SyncSchedulerPlan.Occurrences(_options.Cycles, now)
+                var due = SapDataSyncSchedulerPlan.Occurrences(_options.Cycles, now)
                     .Where(o => o.OccurrenceUtc <= now && !_handled.Contains((o.Cycle.Name, o.OccurrenceUtc)))
                     .OrderBy(o => o.OccurrenceUtc)
                     .FirstOrDefault();
@@ -81,7 +81,7 @@ public sealed class ShkrSyncSchedulerService(
                     if (late > _options.MaxStartDelay)
                     {
                         logger.LogWarning(
-                            "SyncScheduler: cycle {Cycle} of {Occurrence:yyyy-MM-dd HH:mm} UTC SKIPPED - it would start {Minutes:0} min late (limit {Limit}), the previous cycle ran too long.",
+                            "SapDataSyncScheduler: cycle {Cycle} of {Occurrence:yyyy-MM-dd HH:mm} UTC SKIPPED - it would start {Minutes:0} min late (limit {Limit}), the previous cycle ran too long.",
                             due.Cycle.Name, due.OccurrenceUtc, late.TotalMinutes, _options.MaxStartDelay);
                     }
                     else
@@ -93,21 +93,21 @@ public sealed class ShkrSyncSchedulerService(
                     continue;
                 }
 
-                var next = SyncSchedulerPlan.NextFuture(_options.Cycles, now);
+                var next = SapDataSyncSchedulerPlan.NextFuture(_options.Cycles, now);
                 var wait = next is { } n ? n - now : TimeSpan.FromHours(1);
                 await Task.Delay(wait > TimeSpan.FromHours(1) ? TimeSpan.FromHours(1) : wait, timeProvider, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            logger.LogInformation("SyncScheduler stopping.");
+            logger.LogInformation("SapDataSyncScheduler stopping.");
         }
     }
 
-    public async Task<IReadOnlyList<(string Integration, SyncStepOutcome Outcome)>> RunCycleAsync(
-        ShkrSyncCycleOptions cycle, string startReason, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<(string Integration, SapDataSyncStepOutcome Outcome)>> RunCycleAsync(
+        ShkrSapDataSyncCycleOptions cycle, string startReason, CancellationToken cancellationToken)
     {
-        var outcomes = new List<(string Integration, SyncStepOutcome Outcome)>();
+        var outcomes = new List<(string Integration, SapDataSyncStepOutcome Outcome)>();
         var cycleRun = new CycleRun(cycle.Name, startReason);
         IDisposable? numberScope = null;
 
@@ -118,22 +118,22 @@ public sealed class ShkrSyncSchedulerService(
 
             await RecoverInterruptedAsync(cancellationToken);
 
-            var today = SyncSchedulerPlan.SapToday(UtcNow(), _options.SapDateUtcOffsetHours);
+            var today = SapDataSyncSchedulerPlan.SapToday(UtcNow(), _options.SapDateUtcOffsetHours);
             logger.LogInformation("Cycle {Cycle} ({StartReason}) starting - SAP date {Today:yyyy-MM-dd}.", cycle.Name, startReason, today);
 
             var notClean = new List<string>();
             foreach (var integration in cycle.Integrations)
             {
                 var step = _steps[integration];
-                var integrationOptions = _options.Integrations.GetValueOrDefault(integration) ?? new ShkrSyncIntegrationOptions();
+                var integrationOptions = _options.Integrations.GetValueOrDefault(integration) ?? new ShkrSapDataSyncIntegrationOptions();
 
-                SyncStepOutcome outcome;
+                SapDataSyncStepOutcome outcome;
                 if (!integrationOptions.Enabled)
                 {
-                    logger.LogInformation("Integration {Integration} is OFF (SyncScheduler:Integrations:{Integration}:Enabled = false).", integration, integration);
+                    logger.LogInformation("Integration {Integration} is OFF (SapDataSyncScheduler:Integrations:{Integration}:Enabled = false).", integration, integration);
                     await RecordSkippedAsync(cycleRun, integration,
-                        $"skipped: switched off (SyncScheduler:Integrations:{integration}:Enabled = false)", cancellationToken);
-                    outcomes.Add((integration, SyncStepOutcome.Skipped));
+                        $"skipped: switched off (SapDataSyncScheduler:Integrations:{integration}:Enabled = false)", cancellationToken);
+                    outcomes.Add((integration, SapDataSyncStepOutcome.Skipped));
                     numberScope = RenumberScopeIfNeeded(cycle.Name, cycleRun, numberScope);
                     continue;
                 }
@@ -144,7 +144,7 @@ public sealed class ShkrSyncSchedulerService(
                     var reason = $"skipped: {string.Join(", ", blocking)} did not finish cleanly in this cycle";
                     logger.LogWarning("{Integration}: SKIPPED - {Blocking} did not finish cleanly in this cycle.", integration, string.Join(", ", blocking));
                     await RecordSkippedAsync(cycleRun, integration, reason, cancellationToken);
-                    outcome = SyncStepOutcome.Skipped;
+                    outcome = SapDataSyncStepOutcome.Skipped;
                 }
                 else
                 {
@@ -182,20 +182,20 @@ public sealed class ShkrSyncSchedulerService(
         return outcomes;
     }
 
-    private async Task<SyncStepOutcome> RunStepAsync(
-        CycleRun cycleRun, ISyncStep step, ShkrSyncIntegrationOptions integrationOptions,
+    private async Task<SapDataSyncStepOutcome> RunStepAsync(
+        CycleRun cycleRun, ISapDataSyncStep step, ShkrSapDataSyncIntegrationOptions integrationOptions,
         DateTime today, CancellationToken cancellationToken)
     {
         var lastGood = await runStore.GetLastGoodSyncToDateAsync(step.Name, cancellationToken);
-        var from = SyncSchedulerPlan.WindowStart(lastGood, integrationOptions.OverlapDays, integrationOptions.InitialFromDate, today);
+        var from = SapDataSyncSchedulerPlan.WindowStart(lastGood, integrationOptions.OverlapDays, integrationOptions.InitialFromDate, today);
         if (from is not { } windowFrom)
         {
             logger.LogWarning(
-                "{Integration}: SKIPPED - no earlier good run and no SyncScheduler:Integrations:{Integration}:InitialFromDate; set the first date.",
+                "{Integration}: SKIPPED - no earlier good run and no SapDataSyncScheduler:Integrations:{Integration}:InitialFromDate; set the first date.",
                 step.Name, step.Name);
             await RecordSkippedAsync(cycleRun, step.Name,
-                $"skipped: no earlier good run and no SyncScheduler:Integrations:{step.Name}:InitialFromDate", cancellationToken);
-            return SyncStepOutcome.Skipped;
+                $"skipped: no earlier good run and no SapDataSyncScheduler:Integrations:{step.Name}:InitialFromDate", cancellationToken);
+            return SapDataSyncStepOutcome.Skipped;
         }
 
         var started = await runStore.StartStepAsync(cycleRun.ToStart(step.Name, windowFrom), cancellationToken);
@@ -203,13 +203,13 @@ public sealed class ShkrSyncSchedulerService(
 
         try
         {
-            var run = await step.RunAsync(new SyncStepContext(today, windowFrom, _options.VendorMaxDaysPerCall), cancellationToken);
-            var (outcome, message) = SyncStepClassifier.Classify(step, run);
+            var run = await step.RunAsync(new SapDataSyncStepContext(today, windowFrom, _options.VendorMaxDaysPerCall), cancellationToken);
+            var (outcome, message) = SapDataSyncStepClassifier.Classify(step, run);
 
             await runStore.FinishStepAsync(started.RecordId, outcome, run.WindowFrom ?? windowFrom, run.WindowTo, run.Result, message, cancellationToken);
             LogOutcome(step, outcome, run.WindowFrom ?? windowFrom, run.WindowTo, message);
 
-            var duplicateKeys = SyncStepClassifier.WbsDuplicateKeyErrors(step, run);
+            var duplicateKeys = SapDataSyncStepClassifier.WbsDuplicateKeyErrors(step, run);
             if (duplicateKeys.Count > 0)
             {
                 logger.LogError(
@@ -223,15 +223,15 @@ public sealed class ShkrSyncSchedulerService(
         }
         catch (Exception ex) when (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
         {
-            await runStore.FinishStepAsync(started.RecordId, SyncStepOutcome.Failed, windowFrom, null, null, ShkrSyncRunStore.InterruptedMessage, CancellationToken.None);
-            logger.LogError("{Integration}: {Outcome} - {Message}.", step.Name, SyncStepOutcome.Failed.ToRunStatus(), ShkrSyncRunStore.InterruptedMessage);
+            await runStore.FinishStepAsync(started.RecordId, SapDataSyncStepOutcome.Failed, windowFrom, null, null, ShkrSapDataSyncRunStore.InterruptedMessage, CancellationToken.None);
+            logger.LogError("{Integration}: {Outcome} - {Message}.", step.Name, SapDataSyncStepOutcome.Failed.ToRunStatus(), ShkrSapDataSyncRunStore.InterruptedMessage);
             throw;
         }
         catch (Exception ex)
         {
-            await runStore.FinishStepAsync(started.RecordId, SyncStepOutcome.Failed, windowFrom, null, null, ex.Message, CancellationToken.None);
+            await runStore.FinishStepAsync(started.RecordId, SapDataSyncStepOutcome.Failed, windowFrom, null, null, ex.Message, CancellationToken.None);
             logger.LogError(ex, "{Integration}: Failed - {Message}", step.Name, ex.Message);
-            return SyncStepOutcome.Failed;
+            return SapDataSyncStepOutcome.Failed;
         }
     }
 
@@ -244,7 +244,7 @@ public sealed class ShkrSyncSchedulerService(
     private IDisposable? BeginCycleScope(string cycleName, int cycleRunId) =>
         logger.BeginScope(new Dictionary<string, object>
         {
-            ["RunTag"] = $"[Sync-{cycleName} {cycleRunId}] "
+            ["RunTag"] = $"[SapDataSync-{cycleName} {cycleRunId}] "
         });
 
     private IDisposable? RenumberScopeIfNeeded(string cycleName, CycleRun cycleRun, IDisposable? scope)
@@ -262,17 +262,17 @@ public sealed class ShkrSyncSchedulerService(
         return BeginCycleScope(cycleName, number);
     }
 
-    private void LogOutcome(ISyncStep step, SyncStepOutcome outcome, DateTime? from, DateTime? to, string message)
+    private void LogOutcome(ISapDataSyncStep step, SapDataSyncStepOutcome outcome, DateTime? from, DateTime? to, string message)
     {
         const string template = "{Integration} sync {From:yyyy-MM-dd} -> {To:yyyy-MM-dd}: {Outcome} - {Message}";
         var status = outcome.ToRunStatus();
         switch (outcome)
         {
-            case SyncStepOutcome.Good:
+            case SapDataSyncStepOutcome.Good:
                 logger.LogInformation(template, step.Name, from, to, status, message);
                 break;
-            case SyncStepOutcome.Warning:
-            case SyncStepOutcome.Skipped:
+            case SapDataSyncStepOutcome.Warning:
+            case SapDataSyncStepOutcome.Skipped:
                 logger.LogWarning(template, step.Name, from, to, status, message);
                 break;
             default:
@@ -287,7 +287,7 @@ public sealed class ShkrSyncSchedulerService(
         if (marked.Count > 0)
         {
             logger.LogError(
-                "SyncScheduler: {Count} integration run(s) were interrupted by an app stop or recycle and are now marked Failed (fetched again next cycle): {Runs}",
+                "SapDataSyncScheduler: {Count} integration run(s) were interrupted by an app stop or recycle and are now marked Failed (fetched again next cycle): {Runs}",
                 marked.Count, string.Join(" | ", marked));
         }
     }
@@ -300,7 +300,124 @@ public sealed class ShkrSyncSchedulerService(
 
         public int? Number { get; set; }
 
-        public SyncRunStart ToStart(string integration, DateTime? windowFrom) =>
+        public SapDataSyncRunStart ToStart(string integration, DateTime? windowFrom) =>
             new(Number, cycleName, integration, startReason, windowFrom);
+    }
+}
+
+public static class SapDataSyncSchedulerPlan
+{
+    public static IReadOnlyList<string> Validate(ShkrSapDataSyncSchedulerOptions options, IEnumerable<string> knownIntegrations)
+    {
+        var errors = new List<string>();
+        var known = new HashSet<string>(knownIntegrations, StringComparer.OrdinalIgnoreCase);
+        var cycleNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (options.Cycles.Count == 0)
+        {
+            errors.Add("no cycles are configured (SapDataSyncScheduler:Cycles)");
+        }
+
+        foreach (var (name, integration) in options.Integrations)
+        {
+            if (!known.Contains(name))
+            {
+                errors.Add($"SapDataSyncScheduler:Integrations has unknown integration '{name}'");
+            }
+
+            foreach (var dependency in integration.SkipWhenFailed.Where(d => !known.Contains(d)))
+            {
+                errors.Add($"integration '{name}': SkipWhenFailed names unknown integration '{dependency}'");
+            }
+        }
+
+        foreach (var cycle in options.Cycles)
+        {
+            if (string.IsNullOrWhiteSpace(cycle.Name) || !cycleNames.Add(cycle.Name))
+            {
+                errors.Add($"cycle name '{cycle.Name}' is empty or used twice");
+            }
+
+            if (cycle.TimeUtc < TimeSpan.Zero || cycle.TimeUtc >= TimeSpan.FromDays(1))
+            {
+                errors.Add($"cycle '{cycle.Name}': TimeUtc {cycle.TimeUtc} is not a time of day");
+            }
+
+            if (cycle.Integrations.Count == 0)
+            {
+                errors.Add($"cycle '{cycle.Name}': no integrations listed");
+            }
+
+            var inCycle = new List<string>();
+            foreach (var integration in cycle.Integrations)
+            {
+                if (!known.Contains(integration))
+                {
+                    errors.Add($"cycle '{cycle.Name}': unknown integration '{integration}'");
+                    continue;
+                }
+
+                if (inCycle.Contains(integration, StringComparer.OrdinalIgnoreCase))
+                {
+                    errors.Add($"cycle '{cycle.Name}': integration '{integration}' appears twice");
+                }
+
+                inCycle.Add(integration);
+            }
+
+            var order = SapDataSyncStepNames.RequiredOrder.ToList();
+            foreach (var (name, integration) in options.Integrations)
+            {
+                order.AddRange(integration.SkipWhenFailed.Select(d => (d, name)));
+            }
+
+            foreach (var (before, after) in order.Distinct())
+            {
+                var b = inCycle.FindIndex(s => s.Equals(before, StringComparison.OrdinalIgnoreCase));
+                var a = inCycle.FindIndex(s => s.Equals(after, StringComparison.OrdinalIgnoreCase));
+                if (b >= 0 && a >= 0 && a < b)
+                {
+                    errors.Add($"cycle '{cycle.Name}': '{after}' must run after '{before}'");
+                }
+            }
+        }
+
+        return errors;
+    }
+
+    public static IEnumerable<(ShkrSapDataSyncCycleOptions Cycle, DateTime OccurrenceUtc)> Occurrences(
+        IEnumerable<ShkrSapDataSyncCycleOptions> cycles, DateTime nowUtc)
+    {
+        foreach (var cycle in cycles.Where(c => c.Enabled))
+        {
+            for (var dayOffset = -1; dayOffset <= 1; dayOffset++)
+            {
+                yield return (cycle, nowUtc.Date.AddDays(dayOffset) + cycle.TimeUtc);
+            }
+        }
+    }
+
+    public static (ShkrSapDataSyncCycleOptions Cycle, DateTime OccurrenceUtc)? LatestPast(
+        IEnumerable<ShkrSapDataSyncCycleOptions> cycles, DateTime nowUtc)
+    {
+        var past = Occurrences(cycles, nowUtc).Where(o => o.OccurrenceUtc <= nowUtc).ToList();
+        return past.Count == 0 ? null : past.MaxBy(o => o.OccurrenceUtc);
+    }
+
+    public static DateTime? NextFuture(IEnumerable<ShkrSapDataSyncCycleOptions> cycles, DateTime nowUtc)
+    {
+        var future = Occurrences(cycles, nowUtc).Where(o => o.OccurrenceUtc > nowUtc).ToList();
+        return future.Count == 0 ? null : future.Min(o => o.OccurrenceUtc);
+    }
+
+    public static DateTime SapToday(DateTime nowUtc, int utcOffsetHours) => nowUtc.AddHours(utcOffsetHours).Date;
+
+    public static DateTime? WindowStart(DateTime? lastGoodWindowTo, int overlapDays, DateTime? initialFromDate, DateTime today)
+    {
+        var from = lastGoodWindowTo is { } last
+            ? last.Date.AddDays(-Math.Max(0, overlapDays))
+            : initialFromDate?.Date;
+
+        return from is { } f && f > today ? today : from;
     }
 }
