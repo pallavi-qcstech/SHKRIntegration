@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SHKRIntegration.Options;
 using SHKRIntegration.Services;
 
@@ -10,6 +11,7 @@ public static class GetPrPoStatusServiceExtensions
         services.AddShkrSapHttpClientNoRetry(ShkrGetPrPoStatusServiceBase.ShkrSapClientName);
 
         services.Configure<ShkrGetPrPoStatusOptions>(configuration.GetSection(ShkrGetPrPoStatusOptions.SectionName));
+        services.TryAddSingleton<ShkrApprovalMonitor>();
         services.AddSingleton<ShkrGetPoStatusService>();
 
         return services;

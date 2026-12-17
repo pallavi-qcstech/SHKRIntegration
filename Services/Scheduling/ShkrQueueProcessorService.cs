@@ -130,12 +130,31 @@ public sealed class ShkrQueueProcessorService(
     public async Task<QueueRunSummary> RunOnceAsync(CancellationToken cancellationToken)
     {
         await using var lockConnection = await OpenAsync(cancellationToken);
-        if (!await TryTakeLockAsync(lockConnection, cancellationToken))
+        if (!await ShkrSqlAppLock.TryTakeAsync(lockConnection, LockResource, 0, cancellationToken))
         {
             logger.LogWarning("QueueProcessor run skipped: another run (this or another process) still holds the lock {Lock}.", LockResource);
             return new QueueRunSummary(false, 0, 0, 0, 0, 0, new Dictionary<string, int>(), 0);
         }
 
+        try
+        {
+            return await RunLockedAsync(cancellationToken);
+        }
+        finally
+        {
+            try
+            {
+                await ShkrSqlAppLock.ReleaseAsync(lockConnection, LockResource);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "QueueProcessor: could not release the lock {Lock}: {Message}", LockResource, ex.Message);
+            }
+        }
+    }
+
+    private async Task<QueueRunSummary> RunLockedAsync(CancellationToken cancellationToken)
+    {
         await ExecuteProcedureAsync(NormalizeProcedureName(_options.StartProcedure), null, cancellationToken);
 
         var allowed = _options.AllowedProcedures
@@ -244,19 +263,6 @@ public sealed class ShkrQueueProcessorService(
         var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         return connection;
-    }
-
-    private static async Task<bool> TryTakeLockAsync(SqlConnection connection, CancellationToken cancellationToken)
-    {
-        await using var command = new SqlCommand("sp_getapplock", connection) { CommandType = CommandType.StoredProcedure };
-        command.Parameters.Add("@Resource", SqlDbType.NVarChar, 255).Value = LockResource;
-        command.Parameters.Add("@LockMode", SqlDbType.VarChar, 32).Value = "Exclusive";
-        command.Parameters.Add("@LockOwner", SqlDbType.VarChar, 32).Value = "Session";
-        command.Parameters.Add("@LockTimeout", SqlDbType.Int).Value = 0;
-        var result = command.Parameters.Add("@Result", SqlDbType.Int);
-        result.Direction = ParameterDirection.ReturnValue;
-        await command.ExecuteNonQueryAsync(cancellationToken);
-        return (int)result.Value >= 0;
     }
 
     private async Task ExecuteProcedureAsync(string procedure, long? tranId, CancellationToken cancellationToken)

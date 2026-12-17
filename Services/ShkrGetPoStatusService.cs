@@ -10,8 +10,9 @@ public sealed class ShkrGetPoStatusService(
     IOptions<ShkrSapApiOptions> shkrSapOptions,
     IOptionsMonitor<ShkrGetPrPoStatusOptions> prPoStatusOptions,
     IOptions<ShkrDatabaseOptions> databaseOptions,
-    ILogger<ShkrGetPoStatusService> logger)
-    : ShkrGetPrPoStatusServiceBase(httpClientFactory, shkrSapOptions, prPoStatusOptions, databaseOptions, logger)
+    ILogger<ShkrGetPoStatusService> logger,
+    ShkrApprovalMonitor? approvalMonitor = null)
+    : ShkrGetPrPoStatusServiceBase(httpClientFactory, shkrSapOptions, prPoStatusOptions, databaseOptions, logger, approvalMonitor)
 {
     private const string ChangeOrderPoNumberSql = """
         SELECT c.Reference

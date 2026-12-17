@@ -14,7 +14,8 @@ public abstract class ShkrGetPrPoStatusServiceBase(
     IOptions<ShkrSapApiOptions> shkrSapOptions,
     IOptionsMonitor<ShkrGetPrPoStatusOptions> prPoStatusOptions,
     IOptions<ShkrDatabaseOptions> databaseOptions,
-    ILogger logger)
+    ILogger logger,
+    ShkrApprovalMonitor? approvalMonitor = null)
 {
     public const string ShkrSapClientName = "ShkrSapGetPrPoStatus";
 
@@ -123,6 +124,17 @@ public abstract class ShkrGetPrPoStatusServiceBase(
         new(recordId, sapNumber, null, null, null, null, false, error, replyStatusCode);
 
     protected async Task<StatusReadResult> ReadAsync(long recordId, CancellationToken cancellationToken)
+    {
+        var result = await ReadCoreAsync(recordId, cancellationToken);
+        if (approvalMonitor is not null)
+        {
+            await approvalMonitor.RecordCheckAsync(result, cancellationToken);
+        }
+
+        return result;
+    }
+
+    private async Task<StatusReadResult> ReadCoreAsync(long recordId, CancellationToken cancellationToken)
     {
         if (recordId <= 0 || recordId > int.MaxValue)
         {
