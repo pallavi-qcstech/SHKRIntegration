@@ -27,8 +27,18 @@ It picks all new data from staging table (process_status=N) and creates/updates 
 
 Change Log
 7/9/26   - Roopal C - New procedure
-
+18/12/26 - Pallavi M - Custom notifications: dbo.CMCS_usp_InsertPMWebChangeLog is called after each
+                       sales order is integrated (committed and staging header S), EmailSent 0:
+                       new sales order    -> Contracts record type, CostManagement_Contracts INSERT
+                                             + CostManagement_ContractDetails INSERT per SAP line (ParentId = contract Id)
+                       new return order   -> ContractCos record type, CostManagement_ContractCOs INSERT
+                                             + CostManagement_ContractCODetails INSERT per SAP line (ParentId = contract CO Id)
+                       sales order update -> Contracts record type, CostManagement_Contracts UPDATE
+                                             + per SAP line: UPDATE if the line existed, INSERT if it was added
+                       . A failed call is written to xx_int_ErrorLog and does not fail the sales order.
+                       
 */
+
 SET NOCOUNT ON
 BEGIN TRY
 
@@ -51,7 +61,25 @@ DECLARE
 ,@existinglinechange         bigint
 ,@vatamount					 bigint
 
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+,@cl_status NVARCHAR(10)
+,@cl_id     BIGINT
+,@cl_action VARCHAR(20)
+,@rt_contracts INT
+,@rt_contractcos INT
+
 DECLARE @Result TABLE (ID BIGINT);
+
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+SELECT @rt_contracts = Id FROM dbo.Workflow_RecordTypes WHERE RecordName = N'Contracts';
+SELECT @rt_contractcos = Id FROM dbo.Workflow_RecordTypes WHERE RecordName = N'ContractCos';
+IF @rt_contracts IS NULL
+	INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+	VALUES (NULL, 'SHK_INT_SALEORDER_IB_PRC', NULL, 'Workflow_RecordTypes has no RecordName Contracts', NULL, GETDATE(), 'SHK_INT_SALEORDER_IB_PRC: change log calls skipped in this run');
+IF @rt_contractcos IS NULL
+	INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+	VALUES (NULL, 'SHK_INT_SALEORDER_IB_PRC', NULL, 'Workflow_RecordTypes has no RecordName ContractCos', NULL, GETDATE(), 'SHK_INT_SALEORDER_IB_PRC: change log calls skipped in this run');
+
 
 ---Delete 6 months old data
 DELETE xx_salesorder_line_stg_tbl_ib
@@ -760,6 +788,30 @@ IF @operation_flag = 'U' AND @IsReturnOrder = 0
 
 		
 	END CATCH
+
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+SELECT @cl_status = NULL, @cl_id = NULL, @cl_action = NULL;
+SELECT @cl_status = process_status,
+       @cl_id = CASE WHEN @IsReturnOrder = 1 THEN pmweb_contractco_id ELSE pmweb_hdr_id END,
+       @cl_action = CASE @operation_flag WHEN 'I' THEN 'INSERT' WHEN 'U' THEN 'UPDATE' END
+FROM xx_salesorder_hdr_stg_tbl_ib
+WHERE record_id = @record_id;
+
+IF @cl_status = 'S' AND @@TRANCOUNT = 0 AND ISNULL(@cl_id, 0) > 0 AND @cl_action IS NOT NULL AND NOT (@IsReturnOrder = 1 AND @operation_flag = 'U')
+BEGIN
+	BEGIN TRY
+		IF @IsReturnOrder = 1 AND @rt_contractcos IS NOT NULL
+			EXEC dbo.CMCS_usp_InsertPMWebChangeLog @Id = @cl_id, @Action = @cl_action, @RecordTypeId = @rt_contractcos, @TableName = N'CostManagement_ContractCOs', @ParentId = NULL, @EmailSent = 0;
+		ELSE IF @IsReturnOrder = 0 AND @rt_contracts IS NOT NULL
+			EXEC dbo.CMCS_usp_InsertPMWebChangeLog @Id = @cl_id, @Action = @cl_action, @RecordTypeId = @rt_contracts, @TableName = N'CostManagement_Contracts', @ParentId = NULL, @EmailSent = 0;
+	END TRY
+	BEGIN CATCH
+		IF XACT_STATE() = -1 ROLLBACK TRAN;
+		INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+		VALUES (ERROR_NUMBER(), ERROR_PROCEDURE(), ERROR_LINE(), ERROR_MESSAGE(), CAST(@cl_id AS VARCHAR(100)), GETDATE(),
+			'SHK_INT_SALEORDER_IB_PRC: change log ' + @cl_action + ' not written (sales order ' + ISNULL(@SalesDocumentNumber, '') + ')');
+	END CATCH
+END
 
 END --IF @sameproject > 1
 

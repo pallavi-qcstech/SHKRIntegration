@@ -30,6 +30,12 @@ Change Log
                        Projects, SpecificationTemplateId 47 = PR Document Type, 48 = PO Document Type).
                        Written for every project staged in this run that exists in PMWeb (exact
                        ProjectNumber match); a blank value from SAP is stored as NULL.
+18/12/26 - Pallavi M - Custom notifications: dbo.CMCS_usp_InsertPMWebChangeLog is called after each
+                       project is integrated (RecordTypeId = Workflow_RecordTypes 'Projects', TableName
+                       Projects, ParentId NULL, EmailSent 0):
+                       new project -> INSERT; existing project -> UPDATE, only when the project name,
+                       start date or end date in PMWeb changes. A failed call is written to
+                       xx_int_ErrorLog and does not fail the project.
                       
 */
 
@@ -69,11 +75,22 @@ DECLARE
 ,@po_doc_type varchar(10)
 ,@existing_spec_id bigint
 
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+,@cl_id bigint
+,@rt_projects int
+
 
 
 SET @ERROR_DESC=''
 SET @ERROR_STATUS=0
 SET @systemdate = GETDATE()
+
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+SELECT @rt_projects = Id FROM dbo.Workflow_RecordTypes WHERE RecordName = N'Projects';
+IF @rt_projects IS NULL
+	INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+	VALUES (NULL, 'SHK_INT_PROJECT_IB_PRC', NULL, 'Workflow_RecordTypes has no RecordName Projects', NULL, GETDATE(), 'SHK_INT_PROJECT_IB_PRC: change log calls skipped in this run');
+
 
 --rows staged by this run (before the project steps change their status) - used by the document type step
 IF OBJECT_ID('tempdb..#RunRows') IS NOT NULL DROP TABLE #RunRows;
@@ -140,6 +157,26 @@ BEGIN
 
 		print 'C' 
  
+    --Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+    DECLARE changelog_cursor CURSOR LOCAL FAST_FORWARD FOR SELECT ProjectId FROM #MatchedProjects;
+    OPEN changelog_cursor;
+    FETCH NEXT FROM changelog_cursor INTO @cl_id;
+    WHILE @@FETCH_STATUS = 0 AND @rt_projects IS NOT NULL
+    BEGIN
+        BEGIN TRY
+            EXEC dbo.CMCS_usp_InsertPMWebChangeLog @Id = @cl_id, @Action = 'UPDATE', @RecordTypeId = @rt_projects, @TableName = N'Projects', @ParentId = NULL, @EmailSent = 0;
+        END TRY
+        BEGIN CATCH
+            IF XACT_STATE() = -1 ROLLBACK TRAN;
+            INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+            VALUES (ERROR_NUMBER(), ERROR_PROCEDURE(), ERROR_LINE(), ERROR_MESSAGE(), CAST(@cl_id AS VARCHAR(100)), GETDATE(),
+                'SHK_INT_PROJECT_IB_PRC: change log UPDATE not written');
+        END CATCH
+        FETCH NEXT FROM changelog_cursor INTO @cl_id;
+    END
+    CLOSE changelog_cursor;
+    DEALLOCATE changelog_cursor;
+
     DROP TABLE #MatchedProjects;
 END
 
@@ -248,6 +285,21 @@ ELSE
         a.pmweb_project_id   = @pmweb_project_id
     FROM dbo.xx_project_stg_tbl_ib a
 	WHERE record_id = @record_id
+
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+IF @pmweb_project_id > 0 AND @rt_projects IS NOT NULL
+BEGIN
+	BEGIN TRY
+		EXEC dbo.CMCS_usp_InsertPMWebChangeLog @Id = @pmweb_project_id, @Action = 'INSERT', @RecordTypeId = @rt_projects, @TableName = N'Projects', @ParentId = NULL, @EmailSent = 0;
+	END TRY
+	BEGIN CATCH
+		IF XACT_STATE() = -1 ROLLBACK TRAN;
+		INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+		VALUES (ERROR_NUMBER(), ERROR_PROCEDURE(), ERROR_LINE(), ERROR_MESSAGE(), CAST(@pmweb_project_id AS VARCHAR(100)), GETDATE(),
+			'SHK_INT_PROJECT_IB_PRC: change log INSERT not written (project ' + ISNULL(@project_code, '') + ')');
+	END CATCH
+END
+
 
 FETCH NEXT FROM prj_cursor INTO @record_id,@project_code
 					,@project_name

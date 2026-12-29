@@ -32,6 +32,14 @@ It picks all new data from staging table (process_status=N) and creates/updates 
 
 Change Log
 22/11/26 - Roopal C - New procedure
+18/12/26 - Pallavi M - Custom notifications: dbo.CMCS_usp_InsertPMWebChangeLog is called after each
+                       invoice is integrated (staging header S), RecordTypeId = Workflow_RecordTypes
+                       'Requisition', EmailSent 0:
+                       new invoice          -> CostManagement_Requisitions INSERT + CostManagement_RequisitionDetails
+                                               INSERT for each line SAP sent (ParentId = invoice Id)
+                       invoice cancellation -> CostManagement_Requisitions UPDATE (header only)
+                       Lines copied from the contract that SAP did not send are not logged. A failed call
+                       is written to xx_int_ErrorLog and does not fail the invoice.
 				
 */
 SET NOCOUNT ON
@@ -95,6 +103,12 @@ DECLARE
 ,@ErrorMessage    NVARCHAR(4000)
 ,@ErrorDesc		NVARCHAR(4000)
 
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+,@cl_status NVARCHAR(10)
+,@cl_id     BIGINT
+,@cl_action VARCHAR(20)
+,@rt_requisitions INT
+
 SET @ERROR_DESC = 0
 SET @ERROR_DESC=' '
 SET @ErrorDesc = ''
@@ -102,6 +116,13 @@ SET @ErrorMessage = ''
 SET @ERROR_STATUS=0
 
 DECLARE @Result TABLE (ID BIGINT);
+
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+SELECT @rt_requisitions = Id FROM dbo.Workflow_RecordTypes WHERE RecordName = N'Requisition';
+IF @rt_requisitions IS NULL
+	INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+	VALUES (NULL, 'SHK_INT_SOINVOICE_IB_PRC', NULL, 'Workflow_RecordTypes has no RecordName Requisition', NULL, GETDATE(), 'SHK_INT_SOINVOICE_IB_PRC: change log calls skipped in this run');
+
 
 ---Delete 6 months old data
 DELETE xx_invoice_line_stg_tbl_ib 
@@ -551,6 +572,29 @@ BEGIN CATCH
 	WHERE record_id = @record_id
 
 END CATCH
+
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+SELECT @cl_status = NULL, @cl_id = NULL, @cl_action = NULL;
+SELECT @cl_status = process_status,
+       @cl_id = CASE WHEN @operation_flag = 'I' AND @IsCancelled = 0 THEN pmweb_hdr_id
+                     WHEN @IsCancelled = 1 AND ISNULL(@pmweb_existinginvoice_id, 0) > 0 THEN @pmweb_existinginvoice_id END,
+       @cl_action = CASE WHEN @operation_flag = 'I' AND @IsCancelled = 0 THEN 'INSERT'
+                         WHEN @IsCancelled = 1 AND ISNULL(@pmweb_existinginvoice_id, 0) > 0 THEN 'UPDATE' END
+FROM xx_invoice_hdr_stg_tbl_ib
+WHERE record_id = @record_id;
+
+IF @cl_status = 'S' AND @@TRANCOUNT = 0 AND ISNULL(@cl_id, 0) > 0 AND @cl_action IS NOT NULL AND @rt_requisitions IS NOT NULL
+BEGIN
+	BEGIN TRY
+		EXEC dbo.CMCS_usp_InsertPMWebChangeLog @Id = @cl_id, @Action = @cl_action, @RecordTypeId = @rt_requisitions, @TableName = N'CostManagement_Requisitions', @ParentId = NULL, @EmailSent = 0;
+	END TRY
+	BEGIN CATCH
+		IF XACT_STATE() = -1 ROLLBACK TRAN;
+		INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+		VALUES (ERROR_NUMBER(), ERROR_PROCEDURE(), ERROR_LINE(), ERROR_MESSAGE(), CAST(@cl_id AS VARCHAR(100)), GETDATE(),
+			'SHK_INT_SOINVOICE_IB_PRC: change log ' + @cl_action + ' not written (invoice ' + ISNULL(@InvoiceNumber, '') + ')');
+	END CATCH
+END
 
 FETCH NEXT FROM hdr_cursor INTO @record_id
 							,@InvoiceNumber
