@@ -21,20 +21,39 @@ public sealed class ShkrProductHierarchyService(
     private readonly ShkrDatabaseOptions _databaseOptions = databaseOptions.Value;
 
     private const string UpsertSql = """
-        UPDATE dbo.xx_producthierarchy_stg_tbl_ib
-        SET product_hierarchy = @ProductHierarchy, parent_hierarchy = @ParentHierarchy,
-            hierarchy_level = @HierarchyLevel, node_code = @NodeCode, description = @Description,
-            has_children = @HasChildren, operation_flag = @OperationFlag, process_status = @ProcessStatus,
-            error_msg = NULL, creation_date = @CreationDate, last_update_date = @LastUpdateDate
-        WHERE product_hierarchy = @ProductHierarchy;
+        SET XACT_ABORT ON;
+        BEGIN TRANSACTION;
 
-        IF @@ROWCOUNT = 0
+        DECLARE @RecordId bigint, @LatestStatus varchar(1), @SameData bit = 0;
+
+        SELECT TOP (1) @RecordId = record_id, @LatestStatus = process_status
+        FROM dbo.xx_producthierarchy_stg_tbl_ib WITH (UPDLOCK, HOLDLOCK)
+        WHERE product_hierarchy = @ProductHierarchy
+        ORDER BY record_id DESC;
+
+        IF EXISTS (
+            SELECT parent_hierarchy, hierarchy_level, node_code, description, has_children
+            FROM dbo.xx_producthierarchy_stg_tbl_ib WHERE record_id = @RecordId
+            INTERSECT
+            SELECT @ParentHierarchy, @HierarchyLevel, @NodeCode, @Description, @HasChildren)
+            SET @SameData = 1;
+
+        IF @LatestStatus = 'N' OR (@LatestStatus <> 'E' AND @SameData = 1)
+            UPDATE dbo.xx_producthierarchy_stg_tbl_ib
+            SET product_hierarchy = @ProductHierarchy, parent_hierarchy = @ParentHierarchy,
+                hierarchy_level = @HierarchyLevel, node_code = @NodeCode, description = @Description,
+                has_children = @HasChildren, operation_flag = @OperationFlag, process_status = @ProcessStatus,
+                error_msg = NULL, last_update_date = @LastUpdateDate
+            WHERE record_id = @RecordId;
+        ELSE
             INSERT INTO dbo.xx_producthierarchy_stg_tbl_ib
                 (product_hierarchy, parent_hierarchy, hierarchy_level, node_code, description, has_children,
                  operation_flag, process_status, creation_date, last_update_date)
             VALUES
                 (@ProductHierarchy, @ParentHierarchy, @HierarchyLevel, @NodeCode, @Description, @HasChildren,
                  @OperationFlag, @ProcessStatus, @CreationDate, @LastUpdateDate);
+
+        COMMIT TRANSACTION;
         """;
 
     public async Task<List<ProductHierarchyNode>> GetProductHierarchyAsync(CancellationToken cancellationToken = default)
