@@ -25,8 +25,11 @@ BEGIN
 				and status in ('S','E')
 				)
 
+	-- E rows with SAP's answer 'Rejected' (PO / Change Order rejected in SAP) are kept: the PO and Change Order
+	-- procedures read them to allow a resend after a SAP rejection
 	DELETE xx_integration_tbl
 	WHERE status = 'E'
+	AND ISNULL(erp_approval_status, '') <> 'Rejected'
 	AND wf_document_id IN (
 							Select wd.Id 
 							From  dbo.Workflow_Documents wd
