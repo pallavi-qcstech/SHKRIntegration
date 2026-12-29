@@ -35,6 +35,8 @@ Rules for mapping in PMWeb
 
 Change Log
 7/9/26 - Roopal C - New procedure
+28/12/26 - Pallavi M - Level 3 - no RIGHT error when the parent WBS is shorter than the project code;
+                       WBS elements whose parent does not start with the project code set to E
 				
 */
 SET NOCOUNT ON
@@ -528,6 +530,17 @@ DEALLOCATE cc_cursor;
 --Start processing for Level 3 codes, where L2 codes have been added successfully
 ------------------------------------------------------------------------------------------
 print 'Start processing for Level 3 codes, where L2 codes have been added successfully'
+
+UPDATE dbo.xx_sap_costcode_stg_tbl_ib
+SET process_status = 'E',
+	error_msg = 'WBS parent does not start with the project code - cannot derive level 2/3',
+	last_update_date = @systemdate
+WHERE process_status IN ('N')
+AND wbs_type = 'WBS Element'
+AND isnull(parent_wbs,'X') <> 'X'
+AND parent_wbs <> project_code
+AND LEFT(parent_wbs, LEN(project_code)) <> project_code
+
 IF CURSOR_STATUS('global','cc_cursor')>=-1  
 	BEGIN  
 	 DEALLOCATE cc_cursor 
@@ -550,9 +563,9 @@ select 	record_id,project_id,project_code,project_name,pmweb_max_level
 									ELSE RIGHT(parent_wbs, LEN(parent_wbs) - LEN(project_code))
 									END*/
 	and detailnumber=CASE
-									WHEN LEFT(RIGHT(parent_wbs, LEN(parent_wbs) - LEN(project_code)), 1) = '-'
-											THEN STUFF(RIGHT(parent_wbs, LEN(parent_wbs) - LEN(project_code)), 1, 1, '')
-									ELSE RIGHT(parent_wbs, LEN(parent_wbs) - LEN(project_code))
+									WHEN LEFT(RIGHT(parent_wbs, CASE WHEN LEN(parent_wbs) > LEN(project_code) THEN LEN(parent_wbs) - LEN(project_code) ELSE 0 END), 1) = '-'
+											THEN STUFF(RIGHT(parent_wbs, CASE WHEN LEN(parent_wbs) > LEN(project_code) THEN LEN(parent_wbs) - LEN(project_code) ELSE 0 END), 1, 1, '')
+									ELSE RIGHT(parent_wbs, CASE WHEN LEN(parent_wbs) > LEN(project_code) THEN LEN(parent_wbs) - LEN(project_code) ELSE 0 END)
 									END
 	) L2_detail_id
 from xx_sap_costcode_stg_tbl_ib a
@@ -564,9 +577,9 @@ AND exists (select 1 from dbo.CostCodeGroupDetails where detailnumber=project_co
 AND exists (select 1 from dbo.CostCodeGroupDetails d, dbo.CostCodeGroups c
 			where d.CostCodeGroupId = c.Id and c.ProjectId=project_id and c.GroupNumber=2
 			and detailnumber=CASE
-											WHEN LEFT(RIGHT(parent_wbs, LEN(parent_wbs) - LEN(project_code)), 1) = '-'
-													THEN STUFF(RIGHT(parent_wbs, LEN(parent_wbs) - LEN(project_code)), 1, 1, '')
-											ELSE RIGHT(parent_wbs, LEN(parent_wbs) - LEN(project_code))
+											WHEN LEFT(RIGHT(parent_wbs, CASE WHEN LEN(parent_wbs) > LEN(project_code) THEN LEN(parent_wbs) - LEN(project_code) ELSE 0 END), 1) = '-'
+													THEN STUFF(RIGHT(parent_wbs, CASE WHEN LEN(parent_wbs) > LEN(project_code) THEN LEN(parent_wbs) - LEN(project_code) ELSE 0 END), 1, 1, '')
+											ELSE RIGHT(parent_wbs, CASE WHEN LEN(parent_wbs) > LEN(project_code) THEN LEN(parent_wbs) - LEN(project_code) ELSE 0 END)
 											END
 			) --L2_detail_id should exists 
 
