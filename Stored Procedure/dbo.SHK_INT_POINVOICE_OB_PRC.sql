@@ -64,6 +64,11 @@ BEGIN
         already_posted  BIT            NULL
     );
 
+    DECLARE @line_error_list VARCHAR(MAX);
+    DECLARE @line_errors TABLE (po_item VARCHAR(5) NULL, process_status VARCHAR(1) NULL, error_msg NVARCHAR(2000) NULL);
+    DECLARE @posted      TABLE (po_item VARCHAR(5) NULL, doc_no VARCHAR(10) NULL);
+    DECLARE @sheet_only  TABLE (po_item VARCHAR(5) NULL, sheet_no VARCHAR(10) NULL);
+
     BEGIN TRY
 
         IF @is_test = 0
@@ -128,63 +133,58 @@ BEGIN
             GOTO fail_before_sap;
         END
 
-        SET @not_sent_lines = STUFF((
-            SELECT ', ' + CAST(d.Id AS VARCHAR(20))
-            FROM dbo.CostManagement_ProgressInvoiceDetails d
-            LEFT JOIN dbo.CostManagement_CommitmentDetails cd ON cd.Id = NULLIF(d.CommitmentDetailId, 0)
-            LEFT JOIN dbo.CostManagement_CommitmentCODetails cod ON cod.Id = NULLIF(d.CommitmentCODetailId, 0)
-            WHERE d.ProgressInvoiceId = @TRAN_ID
-              AND ISNULL(d.CurrentInvoice, 0) <> 0
-              AND (   (cd.Id IS NULL AND cod.Id IS NULL)
-                   OR ISNULL(d.DocumentAdjustmentId, 0) > 0
-                   OR ISNULL(cd.DocumentAdjustmentId, 0) > 0
-                   OR ISNULL(cod.DocumentAdjustmentId, 0) > 0)
-            ORDER BY d.Id
-            FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
+        -- Lines NOT sent: adjustment lines, or lines without a Commitment / Change Order line
+        SELECT @not_sent_lines = ISNULL(@not_sent_lines + ', ', '') + CAST(d.Id AS VARCHAR(20))
+        FROM dbo.CostManagement_ProgressInvoiceDetails d
+        LEFT JOIN dbo.CostManagement_CommitmentDetails cd ON cd.Id = NULLIF(d.CommitmentDetailId, 0)
+        LEFT JOIN dbo.CostManagement_CommitmentCODetails cod ON cod.Id = NULLIF(d.CommitmentCODetailId, 0)
+        WHERE d.ProgressInvoiceId = @TRAN_ID
+          AND ISNULL(d.CurrentInvoice, 0) <> 0
+          AND (   (cd.Id IS NULL AND cod.Id IS NULL)
+               OR ISNULL(d.DocumentAdjustmentId, 0) > 0
+               OR ISNULL(cd.DocumentAdjustmentId, 0) > 0
+               OR ISNULL(cod.DocumentAdjustmentId, 0) > 0)
+        ORDER BY d.Id;
 
-        ;WITH src AS (
-            SELECT
-                d.Id AS pi_line_id,
-                CAST(d.CurrentInvoice AS DECIMAL(19, 5)) AS amount,
-                CASE WHEN cd.Id IS NOT NULL THEN 'PO' ELSE 'CO' END AS src,
-                COALESCE(cd.Id, cod.CommitmentDetailId) AS detail_id,
-                cod.Id AS co_detail_id,
-                CASE WHEN cd.Id IS NOT NULL THEN NULLIF(LTRIM(RTRIM(cd.Field10)), '')
-                     ELSE COALESCE(NULLIF(LTRIM(RTRIM(ref.po_item)), ''), NULLIF(LTRIM(RTRIM(cdo.Field10)), '')) END AS po_item,
-                NULLIF(RTRIM(LEFT(LTRIM(RTRIM(ISNULL(d.Description, ''))), 40)), '') AS line_text
-            FROM dbo.CostManagement_ProgressInvoiceDetails d
-            LEFT JOIN dbo.CostManagement_CommitmentDetails cd
-                   ON cd.Id = NULLIF(d.CommitmentDetailId, 0) AND cd.CommitmentId = @commitment_id
-            LEFT JOIN dbo.CostManagement_CommitmentCODetails cod
-                   ON cod.Id = NULLIF(d.CommitmentCODetailId, 0)
-            LEFT JOIN dbo.CostManagement_CommitmentDetails cdo
-                   ON cdo.Id = NULLIF(cod.CommitmentDetailId, 0) AND cdo.CommitmentId = @commitment_id
-            OUTER APPLY (
-                SELECT TOP 1 r.po_item
-                FROM dbo.xx_sap_po_line_ref_tbl r
-                WHERE r.commitment_id = @commitment_id
-                  AND r.change_order_detail_id = cod.Id
-                ORDER BY r.record_id DESC
-            ) ref
-            WHERE d.ProgressInvoiceId = @TRAN_ID
-              AND ISNULL(d.CurrentInvoice, 0) <> 0
-              AND (cd.Id IS NOT NULL OR cod.Id IS NOT NULL)
-              AND ISNULL(d.DocumentAdjustmentId, 0) = 0
-              AND ISNULL(cd.DocumentAdjustmentId, 0) = 0
-              AND ISNULL(cod.DocumentAdjustmentId, 0) = 0
-        )
+        -- Lines to send: PO lines take the PO item from the Commitment line (Field10),
+        -- Change Order lines from the Commitment line they belong to (updated below from xx_sap_po_line_ref_tbl)
         INSERT INTO @items (pi_line_id, po_item, src, detail_id, co_detail_id, amount, gr_price, line_text, already_posted)
         SELECT
-            s.pi_line_id,
-            s.po_item,
-            s.src,
-            s.detail_id,
-            s.co_detail_id,
-            s.amount,
-            ROUND(s.amount, 2),
-            s.line_text,
+            d.Id,
+            CASE WHEN cd.Id IS NOT NULL THEN NULLIF(LTRIM(RTRIM(cd.Field10)), '')
+                 ELSE NULLIF(LTRIM(RTRIM(cdo.Field10)), '') END,
+            CASE WHEN cd.Id IS NOT NULL THEN 'PO' ELSE 'CO' END,
+            CASE WHEN cd.Id IS NOT NULL THEN cd.Id ELSE cod.CommitmentDetailId END,
+            cod.Id,
+            CAST(d.CurrentInvoice AS DECIMAL(19, 5)),
+            ROUND(CAST(d.CurrentInvoice AS DECIMAL(19, 5)), 2),
+            NULLIF(RTRIM(LEFT(LTRIM(RTRIM(ISNULL(d.Description, ''))), 40)), ''),
             0
-        FROM src s;
+        FROM dbo.CostManagement_ProgressInvoiceDetails d
+        LEFT JOIN dbo.CostManagement_CommitmentDetails cd
+               ON cd.Id = NULLIF(d.CommitmentDetailId, 0) AND cd.CommitmentId = @commitment_id
+        LEFT JOIN dbo.CostManagement_CommitmentCODetails cod
+               ON cod.Id = NULLIF(d.CommitmentCODetailId, 0)
+        LEFT JOIN dbo.CostManagement_CommitmentDetails cdo
+               ON cdo.Id = NULLIF(cod.CommitmentDetailId, 0) AND cdo.CommitmentId = @commitment_id
+        WHERE d.ProgressInvoiceId = @TRAN_ID
+          AND ISNULL(d.CurrentInvoice, 0) <> 0
+          AND (cd.Id IS NOT NULL OR cod.Id IS NOT NULL)
+          AND ISNULL(d.DocumentAdjustmentId, 0) = 0
+          AND ISNULL(cd.DocumentAdjustmentId, 0) = 0
+          AND ISNULL(cod.DocumentAdjustmentId, 0) = 0;
+
+        -- Change Order lines: the PO item SAP gave the Change Order line (newest row) wins, when it is filled
+        UPDATE i
+        SET po_item = LTRIM(RTRIM(r.po_item))
+        FROM @items i
+        JOIN dbo.xx_sap_po_line_ref_tbl r ON r.commitment_id = @commitment_id AND r.change_order_detail_id = i.co_detail_id
+        WHERE i.src = 'CO'
+          AND NULLIF(LTRIM(RTRIM(r.po_item)), '') IS NOT NULL
+          AND r.record_id = (SELECT MAX(r2.record_id)
+                             FROM dbo.xx_sap_po_line_ref_tbl r2
+                             WHERE r2.commitment_id = @commitment_id
+                               AND r2.change_order_detail_id = i.co_detail_id);
 
         SELECT @items_total = COUNT(*) FROM @items;
 
@@ -196,23 +196,29 @@ BEGIN
             GOTO complete_workflow;
         END
 
-        SET @bad_lines = STUFF((
-            SELECT @NL + x.Msg
-            FROM (
-                SELECT 1 AS Ord, i.pi_line_id, 'SAP PO item not found for Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
-                     + ' - the Commitment line has no PO item (Field10) or the Change Order line is not in xx_sap_po_line_ref_tbl.' AS Msg
-                FROM @items i WHERE i.po_item IS NULL
-                UNION ALL
-                SELECT 2, i.pi_line_id, 'PO item ' + i.po_item + ', Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
-                     + ': a credit (negative amount) cannot be sent as a service entry sheet.'
-                FROM @items i WHERE i.po_item IS NOT NULL AND i.amount < 0
-                UNION ALL
-                SELECT 3, i.pi_line_id, 'PO item ' + i.po_item + ', Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
-                     + ': the invoiced amount is 0.00 after rounding to 2 decimals.'
-                FROM @items i WHERE i.po_item IS NOT NULL AND i.amount > 0 AND ISNULL(i.gr_price, 0) <= 0
-            ) x
-            ORDER BY x.Ord, x.pi_line_id
-            FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
+        -- Check 1: every line needs a PO item
+        SELECT @bad_lines = ISNULL(@bad_lines + @NL, '')
+               + 'SAP PO item not found for Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
+               + ' - the Commitment line has no PO item (Field10) or the Change Order line is not in xx_sap_po_line_ref_tbl.'
+        FROM @items i
+        WHERE i.po_item IS NULL
+        ORDER BY i.pi_line_id;
+
+        -- Check 2: no credit (negative amount)
+        SELECT @bad_lines = ISNULL(@bad_lines + @NL, '')
+               + 'PO item ' + i.po_item + ', Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
+               + ': a credit (negative amount) cannot be sent as a service entry sheet.'
+        FROM @items i
+        WHERE i.po_item IS NOT NULL AND i.amount < 0
+        ORDER BY i.pi_line_id;
+
+        -- Check 3: amount must not be 0.00 after rounding
+        SELECT @bad_lines = ISNULL(@bad_lines + @NL, '')
+               + 'PO item ' + i.po_item + ', Progress Invoice line ' + CAST(i.pi_line_id AS VARCHAR(20))
+               + ': the invoiced amount is 0.00 after rounding to 2 decimals.'
+        FROM @items i
+        WHERE i.po_item IS NOT NULL AND i.amount > 0 AND ISNULL(i.gr_price, 0) <= 0
+        ORDER BY i.pi_line_id;
 
         IF @bad_lines IS NOT NULL
         BEGIN
@@ -305,28 +311,31 @@ BEGIN
         SET @ERROR_DESC = CASE WHEN @API_STATUS IN ('E', 'W') THEN ISNULL(@api_error, 'PO invoice API returned status ' + @API_STATUS + '.')
                                ELSE 'PO invoice API call did not return a result. Raw API response: ' + ISNULL(@MSG, '(empty)') END;
 
-        SET @ERROR_DESC = @ERROR_DESC + ISNULL(@NL + STUFF((
-            SELECT @NL + 'PO item ' + e.po_item + ' [' + e.process_status + ']: ' + e.error_msg
-            FROM (
-                SELECT DISTINCT l.po_item, l.process_status, ISNULL(l.error_msg, '') AS error_msg
-                FROM dbo.xx_poinvoice_line_stg_tbl_ob l
-                WHERE l.hdr_record_id = @hdr_record_id AND l.process_status IN ('E', 'W')
-            ) e
-            ORDER BY e.po_item
-            FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, ''), '');
+        -- SAP message per PO item (one row per PO item: every line of a PO item gets the same result)
+        INSERT INTO @line_errors (po_item, process_status, error_msg)
+        SELECT DISTINCT l.po_item, l.process_status, ISNULL(l.error_msg, '')
+        FROM dbo.xx_poinvoice_line_stg_tbl_ob l
+        WHERE l.hdr_record_id = @hdr_record_id AND l.process_status IN ('E', 'W');
 
-        SET @posted_list = STUFF((
-            SELECT ', ' + p.doc_no
-            FROM (
-                SELECT l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no) AS doc_no
-                FROM dbo.xx_poinvoice_line_stg_tbl_ob l
-                JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
-                WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
-                  AND NULLIF(LTRIM(RTRIM(l.sap_sheet_no)), '') IS NOT NULL
-                GROUP BY l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no)
-            ) p
-            ORDER BY p.po_item
-            FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
+        SELECT @line_error_list = ISNULL(@line_error_list + @NL, '')
+               + 'PO item ' + e.po_item + ' [' + e.process_status + ']: ' + e.error_msg
+        FROM @line_errors e
+        ORDER BY e.po_item;
+
+        IF @line_error_list IS NOT NULL
+            SET @ERROR_DESC = @ERROR_DESC + @NL + @line_error_list;
+
+        -- SAP documents already posted for this Progress Invoice (not test runs)
+        INSERT INTO @posted (po_item, doc_no)
+        SELECT DISTINCT l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no)
+        FROM dbo.xx_poinvoice_line_stg_tbl_ob l
+        JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
+        WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
+          AND NULLIF(LTRIM(RTRIM(l.sap_sheet_no)), '') IS NOT NULL;
+
+        SELECT @posted_list = ISNULL(@posted_list + ', ', '') + p.doc_no
+        FROM @posted p
+        ORDER BY p.po_item;
 
         IF @posted_list IS NOT NULL
             SET @ERROR_DESC = @ERROR_DESC + @NL + 'Already posted in SAP (not sent again on resubmit): ' + @posted_list + '.';
@@ -361,30 +370,29 @@ BEGIN
 
         complete_workflow:
 
-        SET @posted_list = STUFF((
-            SELECT ', ' + p.doc_no
-            FROM (
-                SELECT l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no) AS doc_no
-                FROM dbo.xx_poinvoice_line_stg_tbl_ob l
-                JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
-                WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
-                  AND NULLIF(LTRIM(RTRIM(l.sap_sheet_no)), '') IS NOT NULL
-                GROUP BY l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no)
-            ) p
-            ORDER BY p.po_item
-            FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
+        -- SAP documents posted for this Progress Invoice (not test runs)
+        INSERT INTO @posted (po_item, doc_no)
+        SELECT DISTINCT l.po_item, ISNULL(NULLIF(l.sap_inv_doc_no, ''), l.sap_sheet_no)
+        FROM dbo.xx_poinvoice_line_stg_tbl_ob l
+        JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
+        WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
+          AND NULLIF(LTRIM(RTRIM(l.sap_sheet_no)), '') IS NOT NULL;
 
-        SET @w_list = STUFF((
-            SELECT ', PO item ' + w.po_item + ' (sheet ' + w.sheet_no + ')'
-            FROM (
-                SELECT DISTINCT l.po_item, ISNULL(l.sap_sheet_no, '?') AS sheet_no
-                FROM dbo.xx_poinvoice_line_stg_tbl_ob l
-                JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
-                WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
-                  AND l.process_status = 'W'
-            ) w
-            ORDER BY w.po_item
-            FOR XML PATH(''), TYPE).value('.', 'VARCHAR(MAX)'), 1, 2, '');
+        SELECT @posted_list = ISNULL(@posted_list + ', ', '') + p.doc_no
+        FROM @posted p
+        ORDER BY p.po_item;
+
+        -- Entry sheets posted WITHOUT invoice (status W)
+        INSERT INTO @sheet_only (po_item, sheet_no)
+        SELECT DISTINCT l.po_item, ISNULL(l.sap_sheet_no, '?')
+        FROM dbo.xx_poinvoice_line_stg_tbl_ob l
+        JOIN dbo.xx_poinvoice_hdr_stg_tbl_ob h ON h.record_id = l.hdr_record_id
+        WHERE h.pmweb_document_id = @TRAN_ID AND ISNULL(h.test_run, '') <> 'X'
+          AND l.process_status = 'W';
+
+        SELECT @w_list = ISNULL(@w_list + ', ', '') + 'PO item ' + w.po_item + ' (sheet ' + w.sheet_no + ')'
+        FROM @sheet_only w
+        ORDER BY w.po_item;
 
         SET @done_msg = @done_msg
             + CASE WHEN @posted_list IS NOT NULL THEN ' SAP invoice / sheet: ' + @posted_list + '.' ELSE '' END
@@ -420,17 +428,6 @@ BEGIN
         RETURN 0;
 
         fail_before_sap:
-
-        IF @hdr_record_id > 0
-        BEGIN
-            UPDATE dbo.xx_poinvoice_hdr_stg_tbl_ob
-            SET process_status = 'E', error_msg = LEFT(@ERROR_DESC, 2000), last_update_date = GETDATE()
-            WHERE record_id = @hdr_record_id;
-
-            UPDATE dbo.xx_poinvoice_line_stg_tbl_ob
-            SET process_status = 'E', error_msg = LEFT(@ERROR_DESC, 2000), last_update_date = GETDATE()
-            WHERE hdr_record_id = @hdr_record_id AND process_status = 'N';
-        END
 
         IF @is_test = 1
         BEGIN
