@@ -32,8 +32,17 @@ It picks all new data from staging table (process_status=N) and creates/updates 
 
 Change Log
 7/9/26 - Roopal C - New procedure
+18/12/26 - Pallavi M - Custom notifications: dbo.CMCS_usp_InsertPMWebChangeLog is called after each
+                       delivery is integrated (staging header S), RecordTypeId = Workflow_RecordTypes
+                       'CostManagementProductions', EmailSent 0:
+                       new delivery    -> CostManagement_Productions INSERT + CostManagement_ProductionDetails
+                                          INSERT for each line SAP sent (ParentId = delivery Id)
+                       delivery update -> CostManagement_Productions UPDATE + CostManagement_ProductionDetails
+                                          UPDATE for each line SAP sent (ParentId = delivery Id)
+                       . A failed call is written to xx_int_ErrorLog and does not fail the delivery.
 				
 */
+
 SET NOCOUNT ON
 BEGIN TRY  
 --BEGIN TRAN
@@ -71,6 +80,12 @@ DECLARE
 ,@ErrorMessage    NVARCHAR(4000)
 ,@ErrorDesc		NVARCHAR(4000)
 
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+,@cl_status NVARCHAR(10)
+,@cl_id     BIGINT
+,@cl_action VARCHAR(20)
+,@rt_productions INT
+
 SET @ERROR_DESC = 0
 SET @ERROR_DESC=' '
 SET @ErrorDesc = ''
@@ -78,6 +93,13 @@ SET @ErrorMessage = ''
 SET @ERROR_STATUS=0
 
 DECLARE @Result TABLE (ID BIGINT);
+
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+SELECT @rt_productions = Id FROM dbo.Workflow_RecordTypes WHERE RecordName = N'CostManagementProductions';
+IF @rt_productions IS NULL
+	INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+	VALUES (NULL, 'SHK_INT_SODELIVERY_IB_PRC', NULL, 'Workflow_RecordTypes has no RecordName CostManagementProductions', NULL, GETDATE(), 'SHK_INT_SODELIVERY_IB_PRC: change log calls skipped in this run');
+
 
 ---Delete 6 months old data
 DELETE xx_delivery_line_stg_tbl_ib 
@@ -385,6 +407,27 @@ BEGIN CATCH
 	WHERE record_id = @record_id
 
 END CATCH
+
+--Pallavi- dbo.CMCS_usp_InsertPMWebChangeLog call to send notifications
+SELECT @cl_status = NULL, @cl_id = NULL, @cl_action = NULL;
+SELECT @cl_status = process_status,
+       @cl_id = CASE @operation_flag WHEN 'I' THEN pmweb_hdr_id WHEN 'U' THEN @pmweb_existingproduction_id END,
+       @cl_action = CASE @operation_flag WHEN 'I' THEN 'INSERT' WHEN 'U' THEN 'UPDATE' END
+FROM xx_delivery_hdr_stg_tbl_ib
+WHERE record_id = @record_id;
+
+IF @cl_status = 'S' AND @@TRANCOUNT = 0 AND ISNULL(@cl_id, 0) > 0 AND @cl_action IS NOT NULL AND @rt_productions IS NOT NULL
+BEGIN
+	BEGIN TRY
+		EXEC dbo.CMCS_usp_InsertPMWebChangeLog @Id = @cl_id, @Action = @cl_action, @RecordTypeId = @rt_productions, @TableName = N'CostManagement_Productions', @ParentId = NULL, @EmailSent = 0;
+	END TRY
+	BEGIN CATCH
+		IF XACT_STATE() = -1 ROLLBACK TRAN;
+		INSERT INTO dbo.xx_int_ErrorLog (ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, TranId, ErrorDate, ErrorDesc)
+		VALUES (ERROR_NUMBER(), ERROR_PROCEDURE(), ERROR_LINE(), ERROR_MESSAGE(), CAST(@cl_id AS VARCHAR(100)), GETDATE(),
+			'SHK_INT_SODELIVERY_IB_PRC: change log ' + @cl_action + ' not written (delivery ' + ISNULL(@DeliveryNumber, '') + ')');
+	END CATCH
+END
 
 FETCH NEXT FROM hdr_cursor INTO @record_id
 							,@DeliveryNumber
