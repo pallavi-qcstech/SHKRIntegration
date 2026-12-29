@@ -31,17 +31,37 @@ public sealed class ShkrMaterialService(
     };
 
     private const string UpsertSql = """
-        UPDATE dbo.xx_material_stg_tbl_ib
-        SET material_number = @MaterialNumber, material_name = @MaterialName, description = @Description,
-            company_code = @CompanyCode, material_group = @MaterialGroup, material_group_descr = @MaterialGroupDescr,
-            material_type = @MaterialType, industry = @Industry, base_unit_of_measure = @BaseUom,
-            purchase_order_unit_of_measure = @PoUom, department = @Department, division = @Division,
-            product_hierarchy = @ProductHierarchy, lab_office = @LabOffice,
-            operation_flag = @OperationFlag, process_status = @ProcessStatus, error_msg = NULL,
-            creation_date = @CreationDate, last_update_date = @LastUpdateDate
-        WHERE material_number = @MaterialNumber;
+        SET XACT_ABORT ON;
+        BEGIN TRANSACTION;
 
-        IF @@ROWCOUNT = 0
+        DECLARE @RecordId bigint, @LatestStatus varchar(1), @SameData bit = 0;
+
+        SELECT TOP (1) @RecordId = record_id, @LatestStatus = process_status
+        FROM dbo.xx_material_stg_tbl_ib WITH (UPDLOCK, HOLDLOCK)
+        WHERE material_number = @MaterialNumber
+        ORDER BY record_id DESC;
+
+        IF EXISTS (
+            SELECT material_name, description, company_code, material_group, material_group_descr, material_type, industry,
+                   base_unit_of_measure, purchase_order_unit_of_measure, department, division, product_hierarchy, lab_office
+            FROM dbo.xx_material_stg_tbl_ib WHERE record_id = @RecordId
+            INTERSECT
+            SELECT @MaterialName, @Description, @CompanyCode, @MaterialGroup, @MaterialGroupDescr, @MaterialType, @Industry,
+                   @BaseUom, @PoUom, @Department, @Division, @ProductHierarchy, @LabOffice)
+            SET @SameData = 1;
+
+        IF @LatestStatus = 'N' OR (@LatestStatus <> 'E' AND @SameData = 1)
+            UPDATE dbo.xx_material_stg_tbl_ib
+            SET material_number = @MaterialNumber, material_name = @MaterialName, description = @Description,
+                company_code = @CompanyCode, material_group = @MaterialGroup, material_group_descr = @MaterialGroupDescr,
+                material_type = @MaterialType, industry = @Industry, base_unit_of_measure = @BaseUom,
+                purchase_order_unit_of_measure = @PoUom, department = @Department, division = @Division,
+                product_hierarchy = @ProductHierarchy, lab_office = @LabOffice,
+                operation_flag = @OperationFlag, process_status = @ProcessStatus, error_msg = NULL,
+                last_update_date = @LastUpdateDate
+            WHERE record_id = @RecordId;
+        ELSE
+        BEGIN
             INSERT INTO dbo.xx_material_stg_tbl_ib
                 (material_number, material_name, description, company_code, material_group, material_group_descr,
                  material_type, industry, base_unit_of_measure, purchase_order_unit_of_measure, department, division,
@@ -51,7 +71,12 @@ public sealed class ShkrMaterialService(
                  @MaterialType, @Industry, @BaseUom, @PoUom, @Department, @Division,
                  @ProductHierarchy, @LabOffice, @OperationFlag, @ProcessStatus, @CreationDate, @LastUpdateDate);
 
-        SELECT record_id FROM dbo.xx_material_stg_tbl_ib WHERE material_number = @MaterialNumber;
+            SET @RecordId = SCOPE_IDENTITY();
+        END
+
+        COMMIT TRANSACTION;
+
+        SELECT @RecordId;
         """;
 
     public static string? ValidateSapDate(string name, string? value)
@@ -112,7 +137,7 @@ public sealed class ShkrMaterialService(
     {
         var materials = await GetMaterialsAsync(materialNumber, startDate, endDate, cancellationToken);
 
-        var (staged, errors, stagedRecordIds) = await StageMaterialsAsync(materials, DateTime.Now.Date, cancellationToken);
+        var (staged, errors, stagedRecordIds) = await StageMaterialsAsync(materials, DateTime.Now, cancellationToken);
 
         logger.LogInformation(
             "Material staging completed: {Fetched} fetched, {Staged} staged, {Failed} failed.",
@@ -150,7 +175,13 @@ public sealed class ShkrMaterialService(
         await using var connection = new SqlConnection(_databaseOptions.ConnectionString);
         await connection.OpenAsync(cancellationToken);
 
-        foreach (var material in materials)
+        var lastPerNumber = materials
+            .Reverse()
+            .DistinctBy(m => m.MaterialNumber?.TrimEnd(' '), StringComparer.OrdinalIgnoreCase)
+            .Reverse()
+            .ToList();
+
+        foreach (var material in lastPerNumber)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -199,8 +230,8 @@ public sealed class ShkrMaterialService(
         AddText(parameters, "@LabOffice", SqlDbType.VarChar, 3, material.LabOffice);
         AddText(parameters, "@OperationFlag", SqlDbType.VarChar, 1, "I");
         AddText(parameters, "@ProcessStatus", SqlDbType.VarChar, 1, "N");
-        parameters.Add("@CreationDate", SqlDbType.Date).Value = runDate;
-        parameters.Add("@LastUpdateDate", SqlDbType.Date).Value = runDate;
+        parameters.Add("@CreationDate", SqlDbType.DateTime2).Value = runDate;
+        parameters.Add("@LastUpdateDate", SqlDbType.DateTime2).Value = runDate;
 
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
     }
